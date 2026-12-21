@@ -38,6 +38,9 @@ static int cmp_dynamic(const void *a, const void *b) {
         case COL_STATE:
             res = (pa->state > pb->state) - (pa->state < pb->state);
             break;
+        case COL_CPU:
+            res = (pa->cpu_percent > pb->cpu_percent) - (pa->cpu_percent < pb->cpu_percent);
+            break;
         case COL_RSS:
             res = (pa->rss_kb > pb->rss_kb) - (pa->rss_kb < pb->rss_kb);
             break;

@@ -5,7 +5,6 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-// Границы столбцов по оси X для точного распознавания клика
 typedef struct {
     SortColumn col;
     int start_x;
@@ -16,15 +15,20 @@ typedef struct {
 static const ColumnHeader COLUMNS[] = {
     { COL_PID,     0,   7,  "PID" },
     { COL_PPID,    8,  15,  "PPID" },
-    { COL_STATE,   16, 20,  "ST" },
-    { COL_RSS,     21, 30,  "RSS(KB)" },
-    { COL_FDS,     31, 37,  "FDs" },
-    { COL_RD_RATE, 38, 48,  "RD(KB/s)" },
-    { COL_WR_RATE, 49, 59,  "WR(KB/s)" },
-    { COL_RCHAR,   60, 72,  "rchar" },
-    { COL_WCHAR,   73, 85,  "wchar" },
-    { COL_COMMAND, 86, 300, "COMMAND" }
+    { COL_STATE,   16, 19,  "ST" },
+    { COL_CPU,     20, 27,  "CPU%" },
+    { COL_RSS,     28, 37,  "RSS(KB)" },
+    { COL_FDS,     38, 44,  "FDs" },
+    { COL_RD_RATE, 45, 55,  "RD(KB/s)" },
+    { COL_WR_RATE, 56, 66,  "WR(KB/s)" },
+    { COL_RCHAR,   67, 79,  "rchar" },
+    { COL_WCHAR,   80, 92,  "wchar" },
+    { COL_COMMAND, 93, 300, "COMMAND" }
 };
+
+// Запоминаем текущую Y-координату шапки таблицы для корректной обработки кликов мыши
+static int g_header_y = 2;
+static int g_table_start_y = 4;
 
 void ui_init(void) {
     initscr();
@@ -33,7 +37,6 @@ void ui_init(void) {
     keypad(stdscr, TRUE);
     curs_set(0);
 
-    // Включаем поддержку мыши в терминале
     mousemask(BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON4_PRESSED | BUTTON5_PRESSED, NULL);
     mouseinterval(0);
 
@@ -43,7 +46,7 @@ void ui_init(void) {
         init_pair(1, COLOR_CYAN, -1);
         init_pair(2, COLOR_GREEN, -1);
         init_pair(3, COLOR_YELLOW, -1);
-        init_pair(4, COLOR_BLACK, COLOR_CYAN); // Подсветка активного заголовка
+        init_pair(4, COLOR_BLACK, COLOR_CYAN);
     }
 }
 
@@ -54,12 +57,27 @@ void ui_destroy(void) {
 static const char *sort_status_text(SortColumn col, SortOrder order) {
     if (col == COL_NONE || order == SORT_DIR_NONE) return "Tree (Дерево)";
     const char *name = "";
-    for (size_t i = 0; i < sizeof(COLUMNS)/sizeof(COLUMNS[0]); i++) {
+    for (size_t i = 0; i < sizeof(COLUMNS) / sizeof(COLUMNS[0]); i++) {
         if (COLUMNS[i].col == col) { name = COLUMNS[i].label; break; }
     }
     static char buf[32];
     snprintf(buf, sizeof(buf), "%s %s", name, (order == SORT_DIR_ASC) ? "▲" : "▼");
     return buf;
+}
+
+static void draw_bar(int y, int x, const char *label, double percent, const char *extra_info) {
+    int bar_width = 16;
+    if (percent < 0.0) percent = 0.0;
+    if (percent > 100.0) percent = 100.0;
+    int filled = (int)((percent / 100.0) * bar_width);
+
+    mvprintw(y, x, "%s [", label);
+    attron(COLOR_PAIR(percent > 80.0 ? 3 : 2));
+    for (int i = 0; i < bar_width; i++) {
+        addch(i < filled ? '|' : ' ');
+    }
+    attroff(COLOR_PAIR(2) | COLOR_PAIR(3));
+    printw("] %5.1f%% %s", percent, extra_info);
 }
 
 void ui_handle_mouse(UIState *state, size_t visible_count) {
@@ -70,7 +88,6 @@ void ui_handle_mouse(UIState *state, size_t visible_count) {
     getmaxyx(stdscr, height, width);
     (void)width;
 
-    // Колесико мыши вверх/вниз
     if (event.bstate & BUTTON4_PRESSED) {
         if (state->selected_idx > 0) state->selected_idx--;
         return;
@@ -81,20 +98,17 @@ void ui_handle_mouse(UIState *state, size_t visible_count) {
     }
 
     if (event.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED)) {
-        // Клик по строке заголовков (y == 0) -> 3-ступенчатая сортировка
-        if (event.y == 0) {
-            for (size_t i = 0; i < sizeof(COLUMNS)/sizeof(COLUMNS[0]); i++) {
+        // Клик по шапке таблицы (динамическая позиция g_header_y)
+        if (event.y == g_header_y) {
+            for (size_t i = 0; i < sizeof(COLUMNS) / sizeof(COLUMNS[0]); i++) {
                 if (event.x >= COLUMNS[i].start_x && event.x <= COLUMNS[i].end_x) {
                     SortColumn clicked = COLUMNS[i].col;
                     if (state->sort_col != clicked) {
-                        // 1-й клик: по возрастанию
                         state->sort_col = clicked;
                         state->sort_order = SORT_DIR_ASC;
                     } else if (state->sort_order == SORT_DIR_ASC) {
-                        // 2-й клик: по убыванию
                         state->sort_order = SORT_DIR_DESC;
                     } else {
-                        // 3-й клик: отключение сортировки (возврат к дереву)
                         state->sort_col = COL_NONE;
                         state->sort_order = SORT_DIR_NONE;
                     }
@@ -104,9 +118,9 @@ void ui_handle_mouse(UIState *state, size_t visible_count) {
                 }
             }
         }
-        // Клик по строке процесса в таблице -> выделение строки
-        else if (event.y >= 2 && event.y < height - 3) {
-            int clicked_row = (event.y - 2) + state->scroll_offset;
+        // Клик по строке процесса (начинается с g_table_start_y)
+        else if (event.y >= g_table_start_y && event.y < height - 3) {
+            int clicked_row = (event.y - g_table_start_y) + state->scroll_offset;
             if (clicked_row >= 0 && clicked_row < (int)visible_count) {
                 state->selected_idx = clicked_row;
             }
@@ -114,7 +128,7 @@ void ui_handle_mouse(UIState *state, size_t visible_count) {
     }
 }
 
-void ui_render(const ProcessList *list, const size_t *visible_indices, size_t visible_count, UIState *state) {
+void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *visible_indices, size_t visible_count, UIState *state) {
     struct winsize ws;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 && ws.ws_col > 0) {
         if (ws.ws_row != LINES || ws.ws_col != COLS) {
@@ -124,11 +138,17 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
 
     int height, width;
     getmaxyx(stdscr, height, width);
-    if (height < 6 || width < 20) return;
+    if (height < 9 || width < 20) return;
 
     int status_y = height - 2;
     int sep_y = height - 3;
-    int visible_rows = height - 5;
+
+    // Если GPU доступна — занимаем 2 строки сверху (CPU/RAM + GPU), иначе только 1 (CPU/RAM)
+    int top_offset = sys->gpu_available ? 2 : 1;
+    g_header_y = top_offset + 1;
+    g_table_start_y = g_header_y + 2;
+    int visible_rows = sep_y - g_table_start_y;
+    if (visible_rows < 1) visible_rows = 1;
 
     if (visible_count == 0) {
         state->selected_idx = 0;
@@ -153,8 +173,30 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
 
     erase();
 
-    // Отрисовка шапки с подсветкой активного столбца и индикатором ▲ / ▼
-    for (size_t i = 0; i < sizeof(COLUMNS)/sizeof(COLUMNS[0]); i++) {
+    // Строка 0: Общий CPU и RAM
+    char mem_info[64];
+    snprintf(mem_info, sizeof(mem_info), "(%.0f/%.0f MB)", sys->mem_used_mb, sys->mem_total_mb);
+    draw_bar(0, 0, "CPU", sys->cpu_usage_percent, "");
+    if (width > 65) {
+        draw_bar(0, 32, "RAM", sys->mem_usage_percent, mem_info);
+    }
+
+    // Строка 1: Видеокарта (рисуем ТОЛЬКО если доступна)
+    if (sys->gpu_available) {
+        char gpu_info[128];
+        if (sys->gpu_mem_total_mb > 0.0) {
+            snprintf(gpu_info, sizeof(gpu_info), "(%.0f/%.0f MB) [%s]",
+                     sys->gpu_mem_used_mb, sys->gpu_mem_total_mb, sys->gpu_name);
+        } else {
+            snprintf(gpu_info, sizeof(gpu_info), "[%s]", sys->gpu_name);
+        }
+        draw_bar(1, 0, "GPU", sys->gpu_util_percent, gpu_info);
+    }
+
+    mvhline(top_offset, 0, '=', width - 1);
+
+    // Кликабельная шапка таблицы
+    for (size_t i = 0; i < sizeof(COLUMNS) / sizeof(COLUMNS[0]); i++) {
         int x = COLUMNS[i].start_x;
         if (x >= width - 1) break;
 
@@ -169,11 +211,11 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
             attron(A_BOLD | COLOR_PAIR(1));
         }
 
-        mvaddnstr(0, x, col_title, (width - 1) - x);
+        mvaddnstr(g_header_y, x, col_title, (width - 1) - x);
         attroff(A_BOLD | COLOR_PAIR(1) | COLOR_PAIR(4));
     }
 
-    mvhline(1, 0, '-', width - 1);
+    mvhline(g_header_y + 1, 0, '-', width - 1);
 
     // Строки процессов
     for (int row = 0; row < visible_rows && (row + state->scroll_offset) < (int)visible_count; row++) {
@@ -181,12 +223,12 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
         size_t real_idx = visible_indices[vis_pos];
         const ProcessInfo *p = &list->items[real_idx];
 
-        int y = row + 2;
+        int y = row + g_table_start_y;
         bool is_sel = (vis_pos == state->selected_idx);
 
         if (is_sel) attron(A_REVERSE);
         else if (p->is_protected) attron(COLOR_PAIR(3));
-        else if (p->read_rate_kbs > 1.0 || p->write_rate_kbs > 1.0) attron(COLOR_PAIR(2));
+        else if (p->read_rate_kbs > 1.0 || p->write_rate_kbs > 1.0 || p->cpu_percent > 5.0) attron(COLOR_PAIR(2));
 
         char cmd_display[320];
         bool is_tree = (state->sort_col == COL_NONE || state->sort_order == SORT_DIR_NONE);
@@ -199,8 +241,8 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
         }
 
         char line_buf[512];
-        snprintf(line_buf, sizeof(line_buf), "%-7d %-7d %-4c %-9ld %-6d %-10.1f %-10.1f %-12llu %-12llu %s",
-                 p->pid, p->ppid, p->state, p->rss_kb, p->fd_count,
+        snprintf(line_buf, sizeof(line_buf), "%-7d %-7d %-3c %-7.1f %-9ld %-6d %-10.1f %-10.1f %-12llu %-12llu %s",
+                 p->pid, p->ppid, p->state, p->cpu_percent, p->rss_kb, p->fd_count,
                  p->read_rate_kbs, p->write_rate_kbs, p->rchar, p->wchar, cmd_display);
 
         mvaddnstr(y, 0, line_buf, width - 1);

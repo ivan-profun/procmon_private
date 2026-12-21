@@ -16,6 +16,15 @@ static long get_page_size_kb(void) {
     return page_kb;
 }
 
+static long get_clk_tck(void) {
+    static long tck = 0;
+    if (tck == 0) {
+        tck = sysconf(_SC_CLK_TCK);
+        if (tck <= 0) tck = 100;
+    }
+    return tck;
+}
+
 void process_list_init(ProcessList *list) {
     list->items = NULL;
     list->count = 0;
@@ -46,7 +55,7 @@ static bool check_protected(pid_t pid, const char *comm) {
     const char *protected_names[] = {
         "systemd", "init", "kthreadd", "rcu_sched", "migration", "watchdog"
     };
-    for (size_t i = 0; i < sizeof(protected_names)/sizeof(protected_names[0]); i++) {
+    for (size_t i = 0; i < sizeof(protected_names) / sizeof(protected_names[0]); i++) {
         if (strcmp(comm, protected_names[i]) == 0) return true;
     }
     if (strncmp(comm, "kworker", 7) == 0 || strncmp(comm, "ksoftirqd", 9) == 0) {
@@ -71,11 +80,15 @@ static void parse_stat(const char *proc_dir, ProcessInfo *info) {
             memcpy(info->comm, lparen + 1, len);
             info->comm[len] = '\0';
 
+            unsigned long long utime = 0, stime = 0;
             long rss_pages = 0;
             int parsed = sscanf(rparen + 2,
-                "%c %d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %*u %*u %ld",
-                &info->state, &info->ppid, &rss_pages);
-            if (parsed >= 2) {
+                "%c %d %*d %*d %*d %*d %*u %*u %*u %*u %*u %llu %llu %*d %*d %*d %*d %*d %*d %*u %*u %ld",
+                &info->state, &info->ppid, &utime, &stime, &rss_pages);
+            if (parsed >= 4) {
+                info->cpu_ticks = utime + stime;
+            }
+            if (parsed >= 5) {
                 info->rss_kb = (rss_pages > 0) ? (rss_pages * get_page_size_kb()) : 0;
             }
         }
@@ -157,11 +170,17 @@ static int cmp_pid(const void *a, const void *b) {
 void collector_calculate_deltas(ProcessList *curr, const ProcessList *prev, double dt_sec) {
     if (!prev || prev->count == 0 || dt_sec <= 0.001) return;
 
+    long tck = get_clk_tck();
+
     for (size_t i = 0; i < curr->count; i++) {
         ProcessInfo *c = &curr->items[i];
         ProcessInfo key = { .pid = c->pid };
         ProcessInfo *p = bsearch(&key, prev->items, prev->count, sizeof(ProcessInfo), cmp_pid);
         if (p) {
+            if (c->cpu_ticks >= p->cpu_ticks) {
+                double cpu_sec = (double)(c->cpu_ticks - p->cpu_ticks) / (double)tck;
+                c->cpu_percent = (cpu_sec / dt_sec) * 100.0;
+            }
             if (c->read_bytes >= p->read_bytes) {
                 c->read_rate_kbs = ((double)(c->read_bytes - p->read_bytes) / 1024.0) / dt_sec;
             }
@@ -170,4 +189,102 @@ void collector_calculate_deltas(ProcessList *curr, const ProcessList *prev, doub
             }
         }
     }
+}
+
+static void read_gpu_metrics(SystemMetrics *m) {
+    m->gpu_available = false;
+    strcpy(m->gpu_name, "N/A");
+
+    static int has_nvidia_smi = -1;
+    if (has_nvidia_smi == -1) {
+        has_nvidia_smi = (system("command -v nvidia-smi >/dev/null 2>&1") == 0) ? 1 : 0;
+    }
+
+    if (has_nvidia_smi == 1) {
+        FILE *fp = popen("nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null", "r");
+        if (fp) {
+            char line[256];
+            if (fgets(line, sizeof(line), fp)) {
+                char name[64] = {0};
+                double util = 0, used = 0, total = 0;
+                if (sscanf(line, "%63[^,], %lf, %lf, %lf", name, &util, &used, &total) == 4) {
+                    m->gpu_available = true;
+                    snprintf(m->gpu_name, sizeof(m->gpu_name), "%s", name);
+                    m->gpu_util_percent = util;
+                    m->gpu_mem_used_mb = used;
+                    m->gpu_mem_total_mb = total;
+                }
+            }
+            pclose(fp);
+            if (m->gpu_available) return;
+        }
+    }
+
+    for (int card = 0; card < 4; card++) {
+        char busy_path[128];
+        snprintf(busy_path, sizeof(busy_path), "/sys/class/drm/card%d/device/gpu_busy_percent", card);
+        FILE *f = fopen(busy_path, "r");
+        if (f) {
+            int busy = 0;
+            if (fscanf(f, "%d", &busy) == 1) {
+                m->gpu_available = true;
+                snprintf(m->gpu_name, sizeof(m->gpu_name), "DRM GPU%d", card);
+                m->gpu_util_percent = (double)busy;
+            }
+            fclose(f);
+
+            char vram_used_path[128], vram_tot_path[128];
+            snprintf(vram_used_path, sizeof(vram_used_path), "/sys/class/drm/card%d/device/mem_info_vram_used", card);
+            snprintf(vram_tot_path, sizeof(vram_tot_path), "/sys/class/drm/card%d/device/mem_info_vram_total", card);
+            FILE *fu = fopen(vram_used_path, "r");
+            FILE *ft = fopen(vram_tot_path, "r");
+            if (fu && ft) {
+                unsigned long long u = 0, t = 0;
+                if (fscanf(fu, "%llu", &u) == 1 && fscanf(ft, "%llu", &t) == 1) {
+                    m->gpu_mem_used_mb = (double)u / (1024.0 * 1024.0);
+                    m->gpu_mem_total_mb = (double)t / (1024.0 * 1024.0);
+                }
+            }
+            if (fu) fclose(fu);
+            if (ft) fclose(ft);
+            if (m->gpu_available) return;
+        }
+    }
+}
+
+void collector_system_metrics(SystemMetrics *curr, const SystemMetrics *prev) {
+    memset(curr, 0, sizeof(SystemMetrics));
+
+    FILE *fstat = fopen("/proc/stat", "r");
+    if (fstat) {
+        unsigned long long user = 0, nice = 0, sys = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, steal = 0;
+        if (fscanf(fstat, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+                   &user, &nice, &sys, &idle, &iowait, &irq, &softirq, &steal) >= 4) {
+            curr->idle_cpu_ticks = idle + iowait;
+            curr->total_cpu_ticks = user + nice + sys + idle + iowait + irq + softirq + steal;
+            if (prev && prev->total_cpu_ticks > 0 && curr->total_cpu_ticks > prev->total_cpu_ticks) {
+                unsigned long long total_diff = curr->total_cpu_ticks - prev->total_cpu_ticks;
+                unsigned long long idle_diff = curr->idle_cpu_ticks - prev->idle_cpu_ticks;
+                curr->cpu_usage_percent = 100.0 * (double)(total_diff - idle_diff) / (double)total_diff;
+            }
+        }
+        fclose(fstat);
+    }
+
+    FILE *fmem = fopen("/proc/meminfo", "r");
+    if (fmem) {
+        char line[256];
+        unsigned long long mem_total_kb = 0, mem_avail_kb = 0;
+        while (fgets(line, sizeof(line), fmem)) {
+            if (sscanf(line, "MemTotal: %llu kB", &mem_total_kb) == 1) continue;
+            if (sscanf(line, "MemAvailable: %llu kB", &mem_avail_kb) == 1) continue;
+        }
+        fclose(fmem);
+        if (mem_total_kb > 0) {
+			curr->mem_total_mb = (double)mem_total_kb / 1024.0;
+			curr->mem_used_mb = (double)(mem_total_kb - mem_avail_kb) / 1024.0;
+			curr->mem_usage_percent = (curr->mem_used_mb / curr->mem_total_mb) * 100.0;
+		}
+	}
+	read_gpu_metrics(curr);
 }

@@ -3,10 +3,10 @@
 
 #include "process.h"
 
-// Собирает снимок процессов из указанной директории (обычно "/proc")
 bool collector_snapshot(const char *proc_root, ProcessList *out_list);
-
-// Вычисляет скорости чтения/записи на основе предыдущего снимка
 void collector_calculate_deltas(ProcessList *curr, const ProcessList *prev, double dt_sec);
+
+// Сбор общей нагрузки CPU, RAM и GPU
+void collector_system_metrics(SystemMetrics *curr, const SystemMetrics *prev);
 
 #endif

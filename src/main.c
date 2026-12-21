@@ -29,6 +29,7 @@ int main(void) {
 
     ProcessList prev_list;
     process_list_init(&prev_list);
+    SystemMetrics prev_sys = {0};
     double last_time = get_monotonic_sec();
 
     const int refresh_ms = 1000;
@@ -40,6 +41,10 @@ int main(void) {
         if (!collector_snapshot("/proc", &curr_list)) {
             break;
         }
+
+        SystemMetrics curr_sys;
+        collector_system_metrics(&curr_sys, &prev_sys);
+        prev_sys = curr_sys;
 
         double now = get_monotonic_sec();
         double dt = now - last_time;
@@ -61,13 +66,13 @@ int main(void) {
         size_t *visible_indices = controller_filter(&curr_list,
             state.search_active ? state.search_query : NULL, &visible_count);
 
-        ui_render(&curr_list, visible_indices, visible_count, &state);
+        ui_render(&curr_list, &curr_sys, visible_indices, visible_count, &state);
 
         int ch = getch();
         switch (ch) {
             case 'q':
             case 'Q':
-            case 27: // ESC
+            case 27:
                 if (state.search_active) {
                     state.search_active = false;
                     state.search_query[0] = '\0';

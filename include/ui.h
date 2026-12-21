@@ -15,7 +15,7 @@ typedef struct {
 
 void ui_init(void);
 void ui_destroy(void);
-void ui_render(const ProcessList *list, const size_t *visible_indices, size_t visible_count, UIState *state);
+void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *visible_indices, size_t visible_count, UIState *state);
 void ui_handle_mouse(UIState *state, size_t visible_count);
 void ui_prompt_search(UIState *state);
 bool ui_prompt_kill(pid_t pid, const char *comm);

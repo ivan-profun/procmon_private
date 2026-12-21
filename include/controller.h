@@ -5,10 +5,11 @@
 #include <stdbool.h>
 
 typedef enum {
-    COL_NONE = 0, // Режим дерева (Tree)
+    COL_NONE = 0,
     COL_PID,
     COL_PPID,
     COL_STATE,
+    COL_CPU,
     COL_RSS,
     COL_FDS,
     COL_RD_RATE,
@@ -32,13 +33,8 @@ typedef enum {
     KILL_ERR_PERM = -4
 } KillStatus;
 
-// Сортировка списка по выбранному столбцу и направлению или построение дерева
 void controller_prepare_view(ProcessList *list, SortColumn col, SortOrder order);
-
-// Фильтрация по подстроке в имени команды
 size_t *controller_filter(const ProcessList *list, const char *query, size_t *out_count);
-
-// Безопасное уничтожение дерева процессов через pidfd
 KillStatus controller_kill_tree(const ProcessList *list, pid_t target_pid);
 
 #endif

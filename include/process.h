@@ -10,22 +10,21 @@ typedef struct {
     pid_t ppid;
     char comm[256];
     char state;
-    
-    // Память и дескрипторы
+
     long rss_kb;
     int fd_count;
-    
-    // Накопительные счетчики I/O
+
+    unsigned long long cpu_ticks;
+    double cpu_percent;
+
     unsigned long long rchar;
     unsigned long long wchar;
     unsigned long long read_bytes;
     unsigned long long write_bytes;
-    
-    // Скорости в реальном времени (KB/s)
+
     double read_rate_kbs;
     double write_rate_kbs;
-    
-    // Поля для иерархии и безопасности
+
     int tree_depth;
     bool is_protected;
 } ProcessInfo;
@@ -35,6 +34,22 @@ typedef struct {
     size_t count;
     size_t capacity;
 } ProcessList;
+
+typedef struct {
+    unsigned long long total_cpu_ticks;
+    unsigned long long idle_cpu_ticks;
+    double cpu_usage_percent;
+
+    double mem_total_mb;
+    double mem_used_mb;
+    double mem_usage_percent;
+
+    bool gpu_available;
+    char gpu_name[64];
+    double gpu_util_percent;
+    double gpu_mem_used_mb;
+    double gpu_mem_total_mb;
+} SystemMetrics;
 
 void process_list_init(ProcessList *list);
 void process_list_free(ProcessList *list);
