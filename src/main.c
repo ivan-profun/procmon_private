@@ -45,7 +45,6 @@ int main(void) {
         double dt = now - last_time;
         last_time = now;
 
-        // Сохраняем копию текущего снимка (отсортированную по PID) для следующего расчета дельт
         ProcessList snapshot_for_next;
         process_list_init(&snapshot_for_next);
         for (size_t i = 0; i < curr_list.count; i++) {
@@ -56,10 +55,8 @@ int main(void) {
         process_list_free(&prev_list);
         prev_list = snapshot_for_next;
 
-        // Сортировка или построение дерева
         controller_prepare_view(&curr_list, state.sort_col, state.sort_order);
 
-        // Фильтрация
         size_t visible_count = 0;
         size_t *visible_indices = controller_filter(&curr_list,
             state.search_active ? state.search_query : NULL, &visible_count);
@@ -78,17 +75,17 @@ int main(void) {
                     running = false;
                 }
                 break;
+            case KEY_MOUSE:
+                ui_handle_mouse(&state, visible_count);
+                break;
+            case KEY_RESIZE:
+                clearok(stdscr, TRUE);
+                break;
             case KEY_UP:
                 if (state.selected_idx > 0) state.selected_idx--;
                 break;
             case KEY_DOWN:
                 if (state.selected_idx + 1 < (int)visible_count) state.selected_idx++;
-                break;
-			case KEY_MOUSE:
-                ui_handle_mouse(&state, visible_count);
-                break;
-            case KEY_RESIZE:
-                clearok(stdscr, TRUE);
                 break;
             case 't':
             case 'T':
@@ -97,7 +94,8 @@ int main(void) {
                 break;
             case 's':
             case 'S':
-                state.sort_mode = (state.sort_mode + 1) % 6;
+                state.sort_col = (state.sort_col + 1) % (COL_COMMAND + 1);
+                state.sort_order = (state.sort_col == COL_NONE) ? SORT_DIR_NONE : SORT_DIR_DESC;
                 break;
             case '/':
                 ui_prompt_search(&state);
