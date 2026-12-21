@@ -5,18 +5,45 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+// Границы столбцов по оси X для точного распознавания клика
+typedef struct {
+    SortColumn col;
+    int start_x;
+    int end_x;
+    const char *label;
+} ColumnHeader;
+
+static const ColumnHeader COLUMNS[] = {
+    { COL_PID,     0,   7,  "PID" },
+    { COL_PPID,    8,  15,  "PPID" },
+    { COL_STATE,   16, 20,  "ST" },
+    { COL_RSS,     21, 30,  "RSS(KB)" },
+    { COL_FDS,     31, 37,  "FDs" },
+    { COL_RD_RATE, 38, 48,  "RD(KB/s)" },
+    { COL_WR_RATE, 49, 59,  "WR(KB/s)" },
+    { COL_RCHAR,   60, 72,  "rchar" },
+    { COL_WCHAR,   73, 85,  "wchar" },
+    { COL_COMMAND, 86, 300, "COMMAND" }
+};
+
 void ui_init(void) {
     initscr();
     cbreak();
     noecho();
     keypad(stdscr, TRUE);
     curs_set(0);
+
+    // Включаем поддержку мыши в терминале
+    mousemask(BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON4_PRESSED | BUTTON5_PRESSED, NULL);
+    mouseinterval(0);
+
     if (has_colors()) {
         start_color();
         use_default_colors();
         init_pair(1, COLOR_CYAN, -1);
         init_pair(2, COLOR_GREEN, -1);
         init_pair(3, COLOR_YELLOW, -1);
+        init_pair(4, COLOR_BLACK, COLOR_CYAN); // Подсветка активного заголовка
     }
 }
 
@@ -24,20 +51,70 @@ void ui_destroy(void) {
     endwin();
 }
 
-static const char *sort_mode_name(SortMode mode) {
-    switch (mode) {
-        case SORT_BY_PID:      return "PID";
-        case SORT_BY_RSS:      return "RSS";
-        case SORT_BY_FDS:      return "FDs";
-        case SORT_BY_IO_READ:  return "IO Read";
-        case SORT_BY_IO_WRITE: return "IO Write";
-        case SORT_BY_TREE:     return "Tree";
-        default:               return "PID";
+static const char *sort_status_text(SortColumn col, SortOrder order) {
+    if (col == COL_NONE || order == SORT_DIR_NONE) return "Tree (Дерево)";
+    const char *name = "";
+    for (size_t i = 0; i < sizeof(COLUMNS)/sizeof(COLUMNS[0]); i++) {
+        if (COLUMNS[i].col == col) { name = COLUMNS[i].label; break; }
+    }
+    static char buf[32];
+    snprintf(buf, sizeof(buf), "%s %s", name, (order == SORT_DIR_ASC) ? "▲" : "▼");
+    return buf;
+}
+
+void ui_handle_mouse(UIState *state, size_t visible_count) {
+    MEVENT event;
+    if (getmouse(&event) != OK) return;
+
+    int height, width;
+    getmaxyx(stdscr, height, width);
+    (void)width;
+
+    // Колесико мыши вверх/вниз
+    if (event.bstate & BUTTON4_PRESSED) {
+        if (state->selected_idx > 0) state->selected_idx--;
+        return;
+    }
+    if (event.bstate & BUTTON5_PRESSED) {
+        if (state->selected_idx + 1 < (int)visible_count) state->selected_idx++;
+        return;
+    }
+
+    if (event.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED)) {
+        // Клик по строке заголовков (y == 0) -> 3-ступенчатая сортировка
+        if (event.y == 0) {
+            for (size_t i = 0; i < sizeof(COLUMNS)/sizeof(COLUMNS[0]); i++) {
+                if (event.x >= COLUMNS[i].start_x && event.x <= COLUMNS[i].end_x) {
+                    SortColumn clicked = COLUMNS[i].col;
+                    if (state->sort_col != clicked) {
+                        // 1-й клик: по возрастанию
+                        state->sort_col = clicked;
+                        state->sort_order = SORT_DIR_ASC;
+                    } else if (state->sort_order == SORT_DIR_ASC) {
+                        // 2-й клик: по убыванию
+                        state->sort_order = SORT_DIR_DESC;
+                    } else {
+                        // 3-й клик: отключение сортировки (возврат к дереву)
+                        state->sort_col = COL_NONE;
+                        state->sort_order = SORT_DIR_NONE;
+                    }
+                    state->selected_idx = 0;
+                    state->scroll_offset = 0;
+                    break;
+                }
+            }
+        }
+        // Клик по строке процесса в таблице -> выделение строки
+        else if (event.y >= 2 && event.y < height - 3) {
+            int clicked_row = (event.y - 2) + state->scroll_offset;
+            if (clicked_row >= 0 && clicked_row < (int)visible_count) {
+                state->selected_idx = clicked_row;
+            }
+        }
     }
 }
 
 void ui_render(const ProcessList *list, const size_t *visible_indices, size_t visible_count, UIState *state) {
-    // 1. Получаем реальные размеры окна напрямую из драйвера терминала (ioctl)
     struct winsize ws;
     if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 && ws.ws_col > 0) {
         if (ws.ws_row != LINES || ws.ws_col != COLS) {
@@ -49,7 +126,6 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
     getmaxyx(stdscr, height, width);
     if (height < 6 || width < 20) return;
 
-    // Оставляем 1 буферную строку в самом низу для полосы прокрутки эмулятора терминала Windows
     int status_y = height - 2;
     int sep_y = height - 3;
     int visible_rows = height - 5;
@@ -77,13 +153,25 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
 
     erase();
 
-    // Шапка таблицы
-    char header[512];
-    snprintf(header, sizeof(header), "%-7s %-7s %-4s %-9s %-6s %-10s %-10s %-12s %-12s %s",
-             "PID", "PPID", "ST", "RSS(KB)", "FDs", "RD(KB/s)", "WR(KB/s)", "rchar", "wchar", "COMMAND");
-    attron(A_BOLD | COLOR_PAIR(1));
-    mvaddnstr(0, 0, header, width - 1);
-    attroff(A_BOLD | COLOR_PAIR(1));
+    // Отрисовка шапки с подсветкой активного столбца и индикатором ▲ / ▼
+    for (size_t i = 0; i < sizeof(COLUMNS)/sizeof(COLUMNS[0]); i++) {
+        int x = COLUMNS[i].start_x;
+        if (x >= width - 1) break;
+
+        bool is_sorted = (state->sort_col == COLUMNS[i].col && state->sort_order != SORT_DIR_NONE);
+        char col_title[32];
+        if (is_sorted) {
+            snprintf(col_title, sizeof(col_title), "%s%s",
+                     COLUMNS[i].label, (state->sort_order == SORT_DIR_ASC) ? "▲" : "▼");
+            attron(A_BOLD | COLOR_PAIR(4));
+        } else {
+            snprintf(col_title, sizeof(col_title), "%s", COLUMNS[i].label);
+            attron(A_BOLD | COLOR_PAIR(1));
+        }
+
+        mvaddnstr(0, x, col_title, (width - 1) - x);
+        attroff(A_BOLD | COLOR_PAIR(1) | COLOR_PAIR(4));
+    }
 
     mvhline(1, 0, '-', width - 1);
 
@@ -101,7 +189,8 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
         else if (p->read_rate_kbs > 1.0 || p->write_rate_kbs > 1.0) attron(COLOR_PAIR(2));
 
         char cmd_display[320];
-        if (state->sort_mode == SORT_BY_TREE && p->tree_depth > 0) {
+        bool is_tree = (state->sort_col == COL_NONE || state->sort_order == SORT_DIR_NONE);
+        if (is_tree && p->tree_depth > 0) {
             int indent = (p->tree_depth > 12) ? 24 : p->tree_depth * 2;
             memset(cmd_display, ' ', (size_t)indent);
             snprintf(cmd_display + indent, sizeof(cmd_display) - (size_t)indent, "└─ %s", p->comm);
@@ -125,16 +214,16 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
         attroff(A_REVERSE | COLOR_PAIR(2) | COLOR_PAIR(3));
     }
 
-    // Нижняя панель статуса (на 1 строку выше полосы прокрутки терминала)
+    // Нижняя панель статуса
     mvhline(sep_y, 0, '-', width - 1);
     pid_t sel_pid = (visible_count > 0) ? list->items[visible_indices[state->selected_idx]].pid : -1;
 
     if (state->search_active) {
-        mvprintw(status_y, 0, "Найдено: %zu/%zu [Фильтр: %s] | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
-                 visible_count, list->count, state->search_query, sort_mode_name(state->sort_mode));
+        mvprintw(status_y, 0, "Найдено: %zu/%zu [Фильтр: %s] | Сорт: %s | Клик по шапке: сорт | [t]дерево [k]убить [/]поиск [q]выход",
+                 visible_count, list->count, state->search_query, sort_status_text(state->sort_col, state->sort_order));
     } else {
-        mvprintw(status_y, 0, "Всего: %zu | PID: %d | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
-                 list->count, sel_pid, sort_mode_name(state->sort_mode));
+        mvprintw(status_y, 0, "Всего: %zu | PID: %d | Сорт: %s | Клик по шапке: сорт | [t]дерево [k]убить [/]поиск [q]выход",
+                 list->count, sel_pid, sort_status_text(state->sort_col, state->sort_order));
     }
     clrtoeol();
     move(height - 1, 0);
@@ -145,13 +234,14 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
 void ui_prompt_search(UIState *state) {
     int height, width;
     getmaxyx(stdscr, height, width);
+    int status_y = height - 2;
 
     timeout(-1);
     echo();
     curs_set(1);
 
     const char *prompt = "Поиск (Enter - сброс): ";
-    mvaddnstr(height - 1, 0, prompt, width - 1);
+    mvaddnstr(status_y, 0, prompt, width - 1);
     clrtoeol();
 
     char buf[64] = {0};
@@ -178,13 +268,14 @@ void ui_prompt_search(UIState *state) {
 bool ui_prompt_kill(pid_t pid, const char *comm) {
     int height, width;
     getmaxyx(stdscr, height, width);
+    int status_y = height - 2;
 
     timeout(-1);
     curs_set(1);
 
     char prompt[256];
     snprintf(prompt, sizeof(prompt), "Уничтожить дерево процесса %d (%s)? [y/N]: ", pid, comm);
-    mvaddnstr(height - 1, 0, prompt, width - 1);
+    mvaddnstr(status_y, 0, prompt, width - 1);
     clrtoeol();
     refresh();
 
@@ -196,8 +287,9 @@ bool ui_prompt_kill(pid_t pid, const char *comm) {
 void ui_show_message(const char *msg, int delay_ms) {
     int height, width;
     getmaxyx(stdscr, height, width);
+    int status_y = height - 2;
 
-    mvaddnstr(height - 1, 0, msg, width - 1);
+    mvaddnstr(status_y, 0, msg, width - 1);
     clrtoeol();
     refresh();
     napms(delay_ms);

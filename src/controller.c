@@ -8,6 +8,9 @@
 #include <time.h>
 #include <errno.h>
 
+static SortColumn g_sort_col = COL_PID;
+static SortOrder g_sort_order = SORT_DIR_ASC;
+
 static int sys_pidfd_open(pid_t pid, unsigned int flags) {
     return (int)syscall(SYS_pidfd_open, pid, flags);
 }
@@ -16,36 +19,57 @@ static int sys_pidfd_send_signal(int pidfd, int sig, siginfo_t *info, unsigned i
     return (int)syscall(SYS_pidfd_send_signal, pidfd, sig, info, flags);
 }
 
-static int cmp_pid(const void *a, const void *b) {
+static int cmp_pid_asc(const void *a, const void *b) {
     const ProcessInfo *pa = a, *pb = b;
     return (pa->pid > pb->pid) - (pa->pid < pb->pid);
 }
 
-static int cmp_rss(const void *a, const void *b) {
+static int cmp_dynamic(const void *a, const void *b) {
     const ProcessInfo *pa = a, *pb = b;
-    return (pb->rss_kb > pa->rss_kb) - (pb->rss_kb < pa->rss_kb);
+    int res = 0;
+
+    switch (g_sort_col) {
+        case COL_PID:
+            res = (pa->pid > pb->pid) - (pa->pid < pb->pid);
+            break;
+        case COL_PPID:
+            res = (pa->ppid > pb->ppid) - (pa->ppid < pb->ppid);
+            break;
+        case COL_STATE:
+            res = (pa->state > pb->state) - (pa->state < pb->state);
+            break;
+        case COL_RSS:
+            res = (pa->rss_kb > pb->rss_kb) - (pa->rss_kb < pb->rss_kb);
+            break;
+        case COL_FDS:
+            res = (pa->fd_count > pb->fd_count) - (pa->fd_count < pb->fd_count);
+            break;
+        case COL_RD_RATE:
+            res = (pa->read_rate_kbs > pb->read_rate_kbs) - (pa->read_rate_kbs < pb->read_rate_kbs);
+            break;
+        case COL_WR_RATE:
+            res = (pa->write_rate_kbs > pb->write_rate_kbs) - (pa->write_rate_kbs < pb->write_rate_kbs);
+            break;
+        case COL_RCHAR:
+            res = (pa->rchar > pb->rchar) - (pa->rchar < pb->rchar);
+            break;
+        case COL_WCHAR:
+            res = (pa->wchar > pb->wchar) - (pa->wchar < pb->wchar);
+            break;
+        case COL_COMMAND:
+            res = strcasecmp(pa->comm, pb->comm);
+            break;
+        default:
+            res = (pa->pid > pb->pid) - (pa->pid < pb->pid);
+            break;
+    }
+
+    if (res == 0) {
+        res = (pa->pid > pb->pid) - (pa->pid < pb->pid);
+    }
+    return (g_sort_order == SORT_DIR_DESC) ? -res : res;
 }
 
-static int cmp_fds(const void *a, const void *b) {
-    const ProcessInfo *pa = a, *pb = b;
-    return (pb->fd_count > pa->fd_count) - (pb->fd_count < pa->fd_count);
-}
-
-static int cmp_io_read(const void *a, const void *b) {
-    const ProcessInfo *pa = a, *pb = b;
-    if (pb->read_rate_kbs != pa->read_rate_kbs)
-        return (pb->read_rate_kbs > pa->read_rate_kbs) ? 1 : -1;
-    return (pb->rchar > pa->rchar) - (pb->rchar < pa->rchar);
-}
-
-static int cmp_io_write(const void *a, const void *b) {
-    const ProcessInfo *pa = a, *pb = b;
-    if (pb->write_rate_kbs != pa->write_rate_kbs)
-        return (pb->write_rate_kbs > pa->write_rate_kbs) ? 1 : -1;
-    return (pb->wchar > pa->wchar) - (pb->wchar < pa->wchar);
-}
-
-// Рекурсивный обход в глубину (DFS) для построения дерева процессов в памяти
 static void build_tree_dfs(const ProcessList *src, ProcessList *dst, bool *visited, pid_t parent_pid, int depth) {
     for (size_t i = 0; i < src->count; i++) {
         if (!visited[i] && src->items[i].ppid == parent_pid) {
@@ -58,25 +82,23 @@ static void build_tree_dfs(const ProcessList *src, ProcessList *dst, bool *visit
     }
 }
 
-void controller_prepare_view(ProcessList *list, SortMode mode) {
+void controller_prepare_view(ProcessList *list, SortColumn col, SortOrder order) {
     if (!list || list->count == 0) return;
 
-    // Сначала всегда сортируем по PID для детерминированного порядка
-    qsort(list->items, list->count, sizeof(ProcessInfo), cmp_pid);
+    qsort(list->items, list->count, sizeof(ProcessInfo), cmp_pid_asc);
 
-    if (mode == SORT_BY_TREE) {
+    if (col == COL_NONE || order == SORT_DIR_NONE) {
         ProcessList tree;
         process_list_init(&tree);
         bool *visited = calloc(list->count, sizeof(bool));
         if (!visited) return;
 
-        // Находим корневые процессы (у которых PPID == 0 или родитель отсутствует в списке)
         for (size_t i = 0; i < list->count; i++) {
             if (visited[i]) continue;
             bool has_parent = false;
             if (list->items[i].ppid > 0) {
                 ProcessInfo key = { .pid = list->items[i].ppid };
-                if (bsearch(&key, list->items, list->count, sizeof(ProcessInfo), cmp_pid) != NULL) {
+                if (bsearch(&key, list->items, list->count, sizeof(ProcessInfo), cmp_pid_asc) != NULL) {
                     has_parent = true;
                 }
             }
@@ -94,14 +116,9 @@ void controller_prepare_view(ProcessList *list, SortMode mode) {
         return;
     }
 
-    switch (mode) {
-        case SORT_BY_RSS:      qsort(list->items, list->count, sizeof(ProcessInfo), cmp_rss); break;
-        case SORT_BY_FDS:      qsort(list->items, list->count, sizeof(ProcessInfo), cmp_fds); break;
-        case SORT_BY_IO_READ:  qsort(list->items, list->count, sizeof(ProcessInfo), cmp_io_read); break;
-        case SORT_BY_IO_WRITE: qsort(list->items, list->count, sizeof(ProcessInfo), cmp_io_write); break;
-        case SORT_BY_PID:
-        default: break;
-    }
+    g_sort_col = col;
+    g_sort_order = order;
+    qsort(list->items, list->count, sizeof(ProcessInfo), cmp_dynamic);
 }
 
 size_t *controller_filter(const ProcessList *list, const char *query, size_t *out_count) {
@@ -176,7 +193,6 @@ KillStatus controller_kill_tree(const ProcessList *list, pid_t target_pid) {
         pidfds[i] = sys_pidfd_open(targets[i], 0);
     }
 
-    // Фаза 1: Graceful shutdown (SIGTERM) снизу вверх (от потомков к родителю)
     for (size_t i = count; i > 0; i--) {
         int fd = pidfds[i - 1];
         if (fd >= 0) {
@@ -184,18 +200,15 @@ KillStatus controller_kill_tree(const ProcessList *list, pid_t target_pid) {
                 any_perm_err = true;
             }
         } else {
-            // Fallback если ядро старое и не поддерживает pidfd
             if (kill(targets[i - 1], SIGTERM) < 0 && errno == EPERM) {
                 any_perm_err = true;
             }
         }
     }
 
-    // Ожидаем 150 мс для корректного завершения процессов
     struct timespec ts = { .tv_sec = 0, .tv_nsec = 150000000L };
     nanosleep(&ts, NULL);
 
-    // Фаза 2: Принудительное завершение (SIGKILL) выживших
     for (size_t i = count; i > 0; i--) {
         int fd = pidfds[i - 1];
         if (fd >= 0) {

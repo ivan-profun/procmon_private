@@ -21,7 +21,8 @@ int main(void) {
     UIState state = {
         .selected_idx = 0,
         .scroll_offset = 0,
-        .sort_mode = SORT_BY_TREE, // По умолчанию сразу показываем красивое дерево
+        .sort_col = COL_NONE,
+        .sort_order = SORT_DIR_NONE,
         .search_query = "",
         .search_active = false
     };
@@ -56,7 +57,7 @@ int main(void) {
         prev_list = snapshot_for_next;
 
         // Сортировка или построение дерева
-        controller_prepare_view(&curr_list, state.sort_mode);
+        controller_prepare_view(&curr_list, state.sort_col, state.sort_order);
 
         // Фильтрация
         size_t visible_count = 0;
@@ -83,12 +84,16 @@ int main(void) {
             case KEY_DOWN:
                 if (state.selected_idx + 1 < (int)visible_count) state.selected_idx++;
                 break;
-			case KEY_RESIZE:
+			case KEY_MOUSE:
+                ui_handle_mouse(&state, visible_count);
+                break;
+            case KEY_RESIZE:
                 clearok(stdscr, TRUE);
                 break;
             case 't':
             case 'T':
-                state.sort_mode = (state.sort_mode == SORT_BY_TREE) ? SORT_BY_PID : SORT_BY_TREE;
+                state.sort_col = COL_NONE;
+                state.sort_order = SORT_DIR_NONE;
                 break;
             case 's':
             case 'S':
