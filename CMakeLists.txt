@@ -4,11 +4,9 @@ project(procmon C)
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-# Строгие предупреждения компилятора
-add_compile_options(-Wall -Wextra -pedantic)
+add_compile_options(-Wall -Wextra -Wpedantic)
 
-# Опция для проверки утечек памяти (AddressSanitizer)
-option(ENABLE_ASAN "Enable AddressSanitizer" OFF)
+option(ENABLE_ASAN "Включить санитайзеры памяти для отладки" OFF)
 if(ENABLE_ASAN)
     add_compile_options(-fsanitize=address,undefined -g)
     add_link_options(-fsanitize=address,undefined)
@@ -23,5 +21,13 @@ add_executable(procmon
     src/controller.c
     src/ui.c
 )
-
 target_link_libraries(procmon ${CURSES_LIBRARIES})
+
+# Интеграция тестов в CTest
+enable_testing()
+add_executable(unit_tests
+    tests/test_controller.c
+    src/collector.c
+    src/controller.c
+)
+add_test(NAME ControllerTests COMMAND unit_tests)
