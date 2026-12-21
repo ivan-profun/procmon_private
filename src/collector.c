@@ -195,24 +195,39 @@ static void read_gpu_metrics(SystemMetrics *m) {
     m->gpu_available = false;
     strcpy(m->gpu_name, "N/A");
 
-    static int has_nvidia_smi = -1;
-    if (has_nvidia_smi == -1) {
-        has_nvidia_smi = (system("command -v nvidia-smi >/dev/null 2>&1") == 0) ? 1 : 0;
+    const char *cmd = NULL;
+    if (access("/usr/lib/wsl/lib/nvidia-smi", X_OK) == 0) {
+        cmd = "LD_LIBRARY_PATH=/usr/lib/wsl/lib /usr/lib/wsl/lib/nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null";
+    } else if (system("command -v nvidia-smi >/dev/null 2>&1") == 0) {
+        cmd = "nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null";
     }
 
-    if (has_nvidia_smi == 1) {
-        FILE *fp = popen("nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>/dev/null", "r");
+    if (cmd) {
+        FILE *fp = popen(cmd, "r");
         if (fp) {
             char line[256];
             if (fgets(line, sizeof(line), fp)) {
-                char name[64] = {0};
-                double util = 0, used = 0, total = 0;
-                if (sscanf(line, "%63[^,], %lf, %lf, %lf", name, &util, &used, &total) == 4) {
+                char *tok_name  = strtok(line, ",");
+                char *tok_util  = strtok(NULL, ",");
+                char *tok_used  = strtok(NULL, ",");
+                char *tok_total = strtok(NULL, ",");
+
+                if (tok_name && tok_total) {
+                    while (*tok_name == ' ') tok_name++;
                     m->gpu_available = true;
-                    snprintf(m->gpu_name, sizeof(m->gpu_name), "%s", name);
-                    m->gpu_util_percent = util;
-                    m->gpu_mem_used_mb = used;
-                    m->gpu_mem_total_mb = total;
+                    snprintf(m->gpu_name, sizeof(m->gpu_name), "%s", tok_name);
+
+                    char *endptr;
+                    if (tok_util) {
+                        double u = strtod(tok_util, &endptr);
+                        m->gpu_util_percent = (endptr != tok_util) ? u : 0.0;
+                    }
+                    if (tok_used) {
+                        double mu = strtod(tok_used, &endptr);
+                        m->gpu_mem_used_mb = (endptr != tok_used) ? mu : 0.0;
+                    }
+                    double mt = strtod(tok_total, &endptr);
+                    m->gpu_mem_total_mb = (endptr != tok_total) ? mt : 0.0;
                 }
             }
             pclose(fp);
@@ -220,6 +235,7 @@ static void read_gpu_metrics(SystemMetrics *m) {
         }
     }
 
+    // Fallback для нативного Linux (AMD / Intel DRM sysfs)
     for (int card = 0; card < 4; card++) {
         char busy_path[128];
         snprintf(busy_path, sizeof(busy_path), "/sys/class/drm/card%d/device/gpu_busy_percent", card);
