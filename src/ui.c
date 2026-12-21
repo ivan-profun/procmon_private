@@ -49,10 +49,10 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
     getmaxyx(stdscr, height, width);
     if (height < 6 || width < 20) return;
 
-    // Оставляем безопасный запас снизу, чтобы эмулятор терминала Windows/WSL не скроллил экран
-    int status_y = height - 1;
-    int sep_y = height - 2;
-    int visible_rows = height - 4;
+    // Оставляем 1 буферную строку в самом низу для полосы прокрутки эмулятора терминала Windows
+    int status_y = height - 2;
+    int sep_y = height - 3;
+    int visible_rows = height - 5;
 
     if (visible_count == 0) {
         state->selected_idx = 0;
@@ -125,20 +125,19 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
         attroff(A_REVERSE | COLOR_PAIR(2) | COLOR_PAIR(3));
     }
 
-    // Нижняя панель статуса
+    // Нижняя панель статуса (на 1 строку выше полосы прокрутки терминала)
     mvhline(sep_y, 0, '-', width - 1);
     pid_t sel_pid = (visible_count > 0) ? list->items[visible_indices[state->selected_idx]].pid : -1;
 
-    char status_buf[512];
     if (state->search_active) {
-        snprintf(status_buf, sizeof(status_buf), "Найдено: %zu/%zu [Фильтр: %s] | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
+        mvprintw(status_y, 0, "Найдено: %zu/%zu [Фильтр: %s] | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
                  visible_count, list->count, state->search_query, sort_mode_name(state->sort_mode));
     } else {
-        snprintf(status_buf, sizeof(status_buf), "Всего: %zu | PID: %d | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
+        mvprintw(status_y, 0, "Всего: %zu | PID: %d | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
                  list->count, sel_pid, sort_mode_name(state->sort_mode));
     }
-
-    mvaddnstr(status_y, 0, status_buf, width - 1);
+    clrtoeol();
+    move(height - 1, 0);
     clrtoeol();
     refresh();
 }
