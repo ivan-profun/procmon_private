@@ -6,7 +6,6 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <ctype.h>
-#include <limits.h>
 
 static long get_page_size_kb(void) {
     static long page_kb = 0;
@@ -57,14 +56,13 @@ static bool check_protected(pid_t pid, const char *comm) {
 }
 
 static void parse_stat(const char *proc_dir, ProcessInfo *info) {
-    char path[PATH_MAX];
+    char path[1024];
     snprintf(path, sizeof(path), "%s/stat", proc_dir);
     FILE *f = fopen(path, "r");
     if (!f) return;
 
     char buf[1024];
     if (fgets(buf, sizeof(buf), f)) {
-        // Имя процесса в /proc/[pid]/stat заключено в скобки (может содержать пробелы)
         char *lparen = strchr(buf, '(');
         char *rparen = strrchr(buf, ')');
         if (lparen && rparen && rparen > lparen) {
@@ -73,7 +71,6 @@ static void parse_stat(const char *proc_dir, ProcessInfo *info) {
             memcpy(info->comm, lparen + 1, len);
             info->comm[len] = '\0';
 
-            // Поля после закрывающей скобки: state ppid ... (19-е поле после state — rss)
             long rss_pages = 0;
             int parsed = sscanf(rparen + 2,
                 "%c %d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %*u %*u %ld",
@@ -87,7 +84,7 @@ static void parse_stat(const char *proc_dir, ProcessInfo *info) {
 }
 
 static int count_fds(const char *proc_dir) {
-    char path[PATH_MAX];
+    char path[1024];
     snprintf(path, sizeof(path), "%s/fd", proc_dir);
     DIR *d = opendir(path);
     if (!d) return -1;
@@ -102,7 +99,7 @@ static int count_fds(const char *proc_dir) {
 }
 
 static void parse_io(const char *proc_dir, ProcessInfo *info) {
-    char path[PATH_MAX];
+    char path[1024];
     snprintf(path, sizeof(path), "%s/io", proc_dir);
     FILE *f = fopen(path, "r");
     if (!f) return;
@@ -133,7 +130,7 @@ bool collector_snapshot(const char *proc_root, ProcessList *out_list) {
         info.state = '?';
         strcpy(info.comm, "?");
 
-        char proc_dir[PATH_MAX];
+        char proc_dir[512];
         snprintf(proc_dir, sizeof(proc_dir), "%s/%d", proc_root, info.pid);
 
         parse_stat(proc_dir, &info);
@@ -160,7 +157,6 @@ static int cmp_pid(const void *a, const void *b) {
 void collector_calculate_deltas(ProcessList *curr, const ProcessList *prev, double dt_sec) {
     if (!prev || prev->count == 0 || dt_sec <= 0.001) return;
 
-    // Предполагаем, что prev отсортирован по PID для бинарного поиска O(N log N)
     for (size_t i = 0; i < curr->count; i++) {
         ProcessInfo *c = &curr->items[i];
         ProcessInfo key = { .pid = c->pid };

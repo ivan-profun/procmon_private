@@ -12,9 +12,9 @@ void ui_init(void) {
     if (has_colors()) {
         start_color();
         use_default_colors();
-        init_pair(1, COLOR_CYAN, -1);    // Заголовки
-        init_pair(2, COLOR_GREEN, -1);   // Активный I/O
-        init_pair(3, COLOR_YELLOW, -1);  // Защищенные процессы
+        init_pair(1, COLOR_CYAN, -1);
+        init_pair(2, COLOR_GREEN, -1);
+        init_pair(3, COLOR_YELLOW, -1);
     }
 }
 
@@ -57,14 +57,12 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
 
     erase();
 
-    // Шапка таблицы
     attron(A_BOLD | COLOR_PAIR(1));
     mvprintw(0, 0, "%-7s %-7s %-4s %-9s %-6s %-10s %-10s %-12s %-12s %s",
              "PID", "PPID", "ST", "RSS(KB)", "FDs", "RD(KB/s)", "WR(KB/s)", "rchar", "wchar", "COMMAND");
     attroff(A_BOLD | COLOR_PAIR(1));
     mvhline(1, 0, '-', width);
 
-    // Строки процессов
     for (int row = 0; row < visible_rows && (row + state->scroll_offset) < (int)visible_count; row++) {
         int vis_pos = row + state->scroll_offset;
         size_t real_idx = visible_indices[vis_pos];
@@ -77,8 +75,7 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
         else if (p->is_protected) attron(COLOR_PAIR(3));
         else if (p->read_rate_kbs > 1.0 || p->write_rate_kbs > 1.0) attron(COLOR_PAIR(2));
 
-        // Формирование отступа для режима дерева (Tree View)
-        char cmd_display[256];
+        char cmd_display[320];
         if (state->sort_mode == SORT_BY_TREE && p->tree_depth > 0) {
             int indent = (p->tree_depth > 12) ? 24 : p->tree_depth * 2;
             memset(cmd_display, ' ', (size_t)indent);
@@ -95,7 +92,6 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
         attroff(A_REVERSE | COLOR_PAIR(2) | COLOR_PAIR(3));
     }
 
-    // Нижняя панель статуса
     mvhline(height - 2, 0, '-', width);
     pid_t sel_pid = (visible_count > 0) ? list->items[visible_indices[state->selected_idx]].pid : -1;
 
@@ -128,8 +124,8 @@ void ui_prompt_search(UIState *state) {
     noecho();
     curs_set(0);
 
-    if (strlen(buf) > 0) {
-        strncpy(state->search_query, buf, sizeof(state->search_query) - 1);
+    if (buf[0] != '\0') {
+        snprintf(state->search_query, sizeof(state->search_query), "%s", buf);
         state->search_active = true;
     } else {
         state->search_query[0] = '\0';
