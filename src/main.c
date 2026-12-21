@@ -89,8 +89,15 @@ int main(void) {
                 break;
             case 't':
             case 'T':
-                state.sort_col = COL_NONE;
-                state.sort_order = SORT_DIR_NONE;
+                if (state.sort_col == COL_NONE || state.sort_order == SORT_DIR_NONE) {
+                    state.sort_col = COL_PID;
+                    state.sort_order = SORT_DIR_ASC;
+                } else {
+                    state.sort_col = COL_NONE;
+                    state.sort_order = SORT_DIR_NONE;
+                }
+                state.selected_idx = 0;
+                state.scroll_offset = 0;
                 break;
             case 's':
             case 'S':
