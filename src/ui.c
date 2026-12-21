@@ -2,6 +2,8 @@
 #include <ncurses.h>
 #include <string.h>
 #include <stdio.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 
 void ui_init(void) {
     initscr();
@@ -35,9 +37,22 @@ static const char *sort_mode_name(SortMode mode) {
 }
 
 void ui_render(const ProcessList *list, const size_t *visible_indices, size_t visible_count, UIState *state) {
+    // 1. Получаем реальные размеры окна напрямую из драйвера терминала (ioctl)
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 && ws.ws_col > 0) {
+        if (ws.ws_row != LINES || ws.ws_col != COLS) {
+            resizeterm(ws.ws_row, ws.ws_col);
+        }
+    }
+
     int height, width;
     getmaxyx(stdscr, height, width);
-    if (height < 5 || width < 20) return;
+    if (height < 6 || width < 20) return;
+
+    // Оставляем безопасный запас снизу, чтобы эмулятор терминала Windows/WSL не скроллил экран
+    int status_y = height - 1;
+    int sep_y = height - 2;
+    int visible_rows = height - 4;
 
     if (visible_count == 0) {
         state->selected_idx = 0;
@@ -47,7 +62,6 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
         if (state->selected_idx < 0) state->selected_idx = 0;
     }
 
-    int visible_rows = height - 4;
     if (state->selected_idx < state->scroll_offset) {
         state->scroll_offset = state->selected_idx;
     }
@@ -63,7 +77,7 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
 
     erase();
 
-    // Шапка таблицы (обрезаем по ширине окна, чтобы не было переноса строк)
+    // Шапка таблицы
     char header[512];
     snprintf(header, sizeof(header), "%-7s %-7s %-4s %-9s %-6s %-10s %-10s %-12s %-12s %s",
              "PID", "PPID", "ST", "RSS(KB)", "FDs", "RD(KB/s)", "WR(KB/s)", "rchar", "wchar", "COMMAND");
@@ -71,7 +85,7 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
     mvaddnstr(0, 0, header, width - 1);
     attroff(A_BOLD | COLOR_PAIR(1));
 
-    mvhline(1, 0, '-', width);
+    mvhline(1, 0, '-', width - 1);
 
     // Строки процессов
     for (int row = 0; row < visible_rows && (row + state->scroll_offset) < (int)visible_count; row++) {
@@ -102,18 +116,17 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
 
         mvaddnstr(y, 0, line_buf, width - 1);
         if (is_sel) {
-            // Заливаем выделение до правого края экрана
             int cur_x = getcurx(stdscr);
-            if (cur_x < width) {
-                mvhline(y, cur_x, ' ', width - cur_x);
+            if (cur_x < width - 1) {
+                mvhline(y, cur_x, ' ', (width - 1) - cur_x);
             }
         }
 
         attroff(A_REVERSE | COLOR_PAIR(2) | COLOR_PAIR(3));
     }
 
-    // Нижняя панель статуса (строго в 1 строку без автопереноса!)
-    mvhline(height - 2, 0, '-', width);
+    // Нижняя панель статуса
+    mvhline(sep_y, 0, '-', width - 1);
     pid_t sel_pid = (visible_count > 0) ? list->items[visible_indices[state->selected_idx]].pid : -1;
 
     char status_buf[512];
@@ -125,8 +138,7 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
                  list->count, sel_pid, sort_mode_name(state->sort_mode));
     }
 
-    // Используем mvaddnstr вместо mvprintw, чтобы длинный текст обрезался, а не скроллил экран вниз
-    mvaddnstr(height - 1, 0, status_buf, width - 1);
+    mvaddnstr(status_y, 0, status_buf, width - 1);
     clrtoeol();
     refresh();
 }
