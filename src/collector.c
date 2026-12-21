@@ -257,15 +257,43 @@ void collector_system_metrics(SystemMetrics *curr, const SystemMetrics *prev) {
 
     FILE *fstat = fopen("/proc/stat", "r");
     if (fstat) {
-        unsigned long long user = 0, nice = 0, sys = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, steal = 0;
-        if (fscanf(fstat, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
-                   &user, &nice, &sys, &idle, &iowait, &irq, &softirq, &steal) >= 4) {
-            curr->idle_cpu_ticks = idle + iowait;
-            curr->total_cpu_ticks = user + nice + sys + idle + iowait + irq + softirq + steal;
-            if (prev && prev->total_cpu_ticks > 0 && curr->total_cpu_ticks > prev->total_cpu_ticks) {
-                unsigned long long total_diff = curr->total_cpu_ticks - prev->total_cpu_ticks;
-                unsigned long long idle_diff = curr->idle_cpu_ticks - prev->idle_cpu_ticks;
-                curr->cpu_usage_percent = 100.0 * (double)(total_diff - idle_diff) / (double)total_diff;
+        char line[512];
+        while (fgets(line, sizeof(line), fstat)) {
+            if (strncmp(line, "cpu ", 4) == 0) {
+                unsigned long long user = 0, nice = 0, sys = 0, idle = 0;
+                unsigned long long iowait = 0, irq = 0, softirq = 0, steal = 0;
+                if (sscanf(line + 4, "%llu %llu %llu %llu %llu %llu %llu %llu",
+                           &user, &nice, &sys, &idle, &iowait, &irq, &softirq, &steal) >= 4) {
+                    curr->idle_cpu_ticks = idle + iowait;
+                    curr->total_cpu_ticks = user + nice + sys + idle + iowait + irq + softirq + steal;
+                    if (prev && prev->total_cpu_ticks > 0 && curr->total_cpu_ticks > prev->total_cpu_ticks) {
+                        unsigned long long t_diff = curr->total_cpu_ticks - prev->total_cpu_ticks;
+                        unsigned long long i_diff = curr->idle_cpu_ticks - prev->idle_cpu_ticks;
+                        curr->cpu_usage_percent = 100.0 * (double)(t_diff - i_diff) / (double)t_diff;
+                    }
+                }
+            } else if (strncmp(line, "cpu", 3) == 0 && isdigit((unsigned char)line[3])) {
+                int core_id = 0;
+                unsigned long long user = 0, nice = 0, sys = 0, idle = 0;
+                unsigned long long iowait = 0, irq = 0, softirq = 0, steal = 0;
+                if (sscanf(line + 3, "%d %llu %llu %llu %llu %llu %llu %llu %llu",
+                           &core_id, &user, &nice, &sys, &idle, &iowait, &irq, &softirq, &steal) >= 5) {
+                    if (core_id >= 0 && core_id < MAX_CPU_CORES) {
+                        curr->core_idle_ticks[core_id] = idle + iowait;
+                        curr->core_total_ticks[core_id] = user + nice + sys + idle + iowait + irq + softirq + steal;
+                        if (core_id + 1 > curr->core_count) {
+                            curr->core_count = core_id + 1;
+                        }
+                        if (prev && prev->core_total_ticks[core_id] > 0 &&
+                            curr->core_total_ticks[core_id] > prev->core_total_ticks[core_id]) {
+                            unsigned long long t_diff = curr->core_total_ticks[core_id] - prev->core_total_ticks[core_id];
+                            unsigned long long i_diff = curr->core_idle_ticks[core_id] - prev->core_idle_ticks[core_id];
+                            curr->core_usage_percent[core_id] = 100.0 * (double)(t_diff - i_diff) / (double)t_diff;
+                        }
+                    }
+                }
+            } else if (strncmp(line, "cpu", 3) != 0) {
+                break;
             }
         }
         fclose(fstat);
@@ -281,10 +309,11 @@ void collector_system_metrics(SystemMetrics *curr, const SystemMetrics *prev) {
         }
         fclose(fmem);
         if (mem_total_kb > 0) {
-			curr->mem_total_mb = (double)mem_total_kb / 1024.0;
-			curr->mem_used_mb = (double)(mem_total_kb - mem_avail_kb) / 1024.0;
-			curr->mem_usage_percent = (curr->mem_used_mb / curr->mem_total_mb) * 100.0;
-		}
-	}
-	read_gpu_metrics(curr);
+            curr->mem_total_mb = (double)mem_total_kb / 1024.0;
+            curr->mem_used_mb = (double)(mem_total_kb - mem_avail_kb) / 1024.0;
+            curr->mem_usage_percent = (curr->mem_used_mb / curr->mem_total_mb) * 100.0;
+        }
+    }
+
+    read_gpu_metrics(curr);
 }

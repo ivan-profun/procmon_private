@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#define MAX_CPU_CORES 128
+
 typedef struct {
     pid_t pid;
     pid_t ppid;
@@ -39,6 +41,12 @@ typedef struct {
     unsigned long long total_cpu_ticks;
     unsigned long long idle_cpu_ticks;
     double cpu_usage_percent;
+
+    // Поядерная статистика CPU
+    int core_count;
+    unsigned long long core_total_ticks[MAX_CPU_CORES];
+    unsigned long long core_idle_ticks[MAX_CPU_CORES];
+    double core_usage_percent[MAX_CPU_CORES];
 
     double mem_total_mb;
     double mem_used_mb;

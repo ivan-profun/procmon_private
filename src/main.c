@@ -24,49 +24,77 @@ int main(void) {
         .sort_col = COL_NONE,
         .sort_order = SORT_DIR_NONE,
         .search_query = "",
-        .search_active = false
+        .search_active = false,
+        .refresh_ms = 1000,
+        .cpu_expanded = false
     };
+
+    ProcessList raw_list;
+    process_list_init(&raw_list);
 
     ProcessList prev_list;
     process_list_init(&prev_list);
+
+    SystemMetrics curr_sys = {0};
     SystemMetrics prev_sys = {0};
-    double last_time = get_monotonic_sec();
 
-    const int refresh_ms = 1000;
-    timeout(refresh_ms);
-
+    double last_sample_time = get_monotonic_sec();
+    bool force_sample = true;
     bool running = true;
+
     while (running) {
-        ProcessList curr_list;
-        if (!collector_snapshot("/proc", &curr_list)) {
-            break;
-        }
-
-        SystemMetrics curr_sys;
-        collector_system_metrics(&curr_sys, &prev_sys);
-        prev_sys = curr_sys;
-
         double now = get_monotonic_sec();
-        double dt = now - last_time;
-        last_time = now;
+        double elapsed_sec = now - last_sample_time;
+        double target_sec = (double)state.refresh_ms / 1000.0;
 
-        ProcessList snapshot_for_next;
-        process_list_init(&snapshot_for_next);
-        for (size_t i = 0; i < curr_list.count; i++) {
-            process_list_push(&snapshot_for_next, curr_list.items[i]);
+        // 1. Сбор данных из /proc и расчёт скоростей только по таймеру (отвязано от кликов!)
+        if (force_sample || elapsed_sec >= target_sec) {
+            ProcessList new_list;
+            if (collector_snapshot("/proc", &new_list)) {
+                collector_system_metrics(&curr_sys, &prev_sys);
+                prev_sys = curr_sys;
+
+                ProcessList snapshot_copy;
+                process_list_init(&snapshot_copy);
+                for (size_t i = 0; i < new_list.count; i++) {
+                    process_list_push(&snapshot_copy, new_list.items[i]);
+                }
+
+                if (!force_sample) {
+                    collector_calculate_deltas(&new_list, &prev_list, elapsed_sec);
+                }
+
+                process_list_free(&prev_list);
+                prev_list = snapshot_copy;
+
+                process_list_free(&raw_list);
+                raw_list = new_list;
+
+                last_sample_time = now;
+                force_sample = false;
+            }
         }
 
-        collector_calculate_deltas(&curr_list, &prev_list, dt);
-        process_list_free(&prev_list);
-        prev_list = snapshot_for_next;
+        // 2. Копируем актуальный срез для сортировки/отображения без повторного чтения /proc
+        ProcessList view_list;
+        process_list_init(&view_list);
+        for (size_t i = 0; i < raw_list.count; i++) {
+            process_list_push(&view_list, raw_list.items[i]);
+        }
 
-        controller_prepare_view(&curr_list, state.sort_col, state.sort_order);
+        controller_prepare_view(&view_list, state.sort_col, state.sort_order);
 
         size_t visible_count = 0;
-        size_t *visible_indices = controller_filter(&curr_list,
+        size_t *visible_indices = controller_filter(&view_list,
             state.search_active ? state.search_query : NULL, &visible_count);
 
-        ui_render(&curr_list, &curr_sys, visible_indices, visible_count, &state);
+        ui_render(&view_list, &curr_sys, visible_indices, visible_count, &state);
+
+        // Вычисляем оставшееся время до следующего планового обновления
+        double after_render = get_monotonic_sec();
+        int wait_ms = (int)((target_sec - (after_render - last_sample_time)) * 1000.0);
+        if (wait_ms < 20) wait_ms = 20;
+        timeout(wait_ms);
 
         int ch = getch();
         switch (ch) {
@@ -80,6 +108,10 @@ int main(void) {
                     running = false;
                 }
                 break;
+			case 'c':
+            case 'C':
+                state.cpu_expanded = !state.cpu_expanded;
+                break;
             case KEY_MOUSE:
                 ui_handle_mouse(&state, visible_count);
                 break;
@@ -91,6 +123,14 @@ int main(void) {
                 break;
             case KEY_DOWN:
                 if (state.selected_idx + 1 < (int)visible_count) state.selected_idx++;
+                break;
+            case '+':
+            case '=':
+                if (state.refresh_ms < 10000) state.refresh_ms += 200;
+                break;
+            case '-':
+            case '_':
+                if (state.refresh_ms > 200) state.refresh_ms -= 200;
                 break;
             case 't':
             case 'T':
@@ -111,16 +151,16 @@ int main(void) {
                 break;
             case '/':
                 ui_prompt_search(&state);
-                timeout(refresh_ms);
                 break;
             case 'k':
             case 'K':
                 if (visible_count > 0) {
-                    const ProcessInfo *target = &curr_list.items[visible_indices[state.selected_idx]];
+                    const ProcessInfo *target = &view_list.items[visible_indices[state.selected_idx]];
                     if (ui_prompt_kill(target->pid, target->comm)) {
-                        KillStatus st = controller_kill_tree(&curr_list, target->pid);
+                        KillStatus st = controller_kill_tree(&view_list, target->pid);
                         if (st == KILL_OK) {
                             ui_show_message("Сигналы SIGTERM/SIGKILL отправлены дереву процессов.", 1000);
+                            force_sample = true;
                         } else if (st == KILL_ERR_SELF) {
                             ui_show_message("Ошибка: запрещено завершать сам монитор.", 1200);
                         } else if (st == KILL_ERR_PROTECTED) {
@@ -129,7 +169,6 @@ int main(void) {
                             ui_show_message("Ошибка: недостаточно прав (требуется sudo или CAP_KILL).", 1500);
                         }
                     }
-                    timeout(refresh_ms);
                 }
                 break;
             default:
@@ -137,9 +176,10 @@ int main(void) {
         }
 
         free(visible_indices);
-        process_list_free(&curr_list);
+        process_list_free(&view_list);
     }
 
+    process_list_free(&raw_list);
     process_list_free(&prev_list);
     ui_destroy();
     return 0;

@@ -11,6 +11,8 @@ typedef struct {
     SortOrder sort_order;
     char search_query[64];
     bool search_active;
+    int refresh_ms;
+    bool cpu_expanded; // Шторка деталей по ядрам CPU
 } UIState;
 
 void ui_init(void);

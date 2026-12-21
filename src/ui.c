@@ -26,9 +26,10 @@ static const ColumnHeader COLUMNS[] = {
     { COL_COMMAND, 93, 300, "COMMAND" }
 };
 
-// Запоминаем текущую Y-координату шапки таблицы для корректной обработки кликов мыши
 static int g_header_y = 2;
 static int g_table_start_y = 4;
+static int g_rate_minus_x = -1;
+static int g_rate_plus_x = -1;
 
 void ui_init(void) {
     initscr();
@@ -55,7 +56,7 @@ void ui_destroy(void) {
 }
 
 static const char *sort_status_text(SortColumn col, SortOrder order) {
-    if (col == COL_NONE || order == SORT_DIR_NONE) return "Tree (Дерево)";
+    if (col == COL_NONE || order == SORT_DIR_NONE) return "Tree";
     const char *name = "";
     for (size_t i = 0; i < sizeof(COLUMNS) / sizeof(COLUMNS[0]); i++) {
         if (COLUMNS[i].col == col) { name = COLUMNS[i].label; break; }
@@ -65,8 +66,7 @@ static const char *sort_status_text(SortColumn col, SortOrder order) {
     return buf;
 }
 
-static void draw_bar(int y, int x, const char *label, double percent, const char *extra_info) {
-    int bar_width = 16;
+static void draw_bar_w(int y, int x, int bar_width, const char *label, double percent, const char *extra_info) {
     if (percent < 0.0) percent = 0.0;
     if (percent > 100.0) percent = 100.0;
     int filled = (int)((percent / 100.0) * bar_width);
@@ -78,6 +78,12 @@ static void draw_bar(int y, int x, const char *label, double percent, const char
     }
     attroff(COLOR_PAIR(2) | COLOR_PAIR(3));
     printw("] %5.1f%% %s", percent, extra_info);
+}
+
+static void adjust_refresh_rate(UIState *state, int delta_ms) {
+    state->refresh_ms += delta_ms;
+    if (state->refresh_ms < 200) state->refresh_ms = 200;
+    if (state->refresh_ms > 10000) state->refresh_ms = 10000;
 }
 
 void ui_handle_mouse(UIState *state, size_t visible_count) {
@@ -98,7 +104,10 @@ void ui_handle_mouse(UIState *state, size_t visible_count) {
     }
 
     if (event.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED)) {
-        // Клик по шапке таблицы (динамическая позиция g_header_y)
+        if (event.y == 0 && event.x >= 0 && event.x <= 34) {
+            state->cpu_expanded = !state->cpu_expanded;
+            return;
+        }
         if (event.y == g_header_y) {
             for (size_t i = 0; i < sizeof(COLUMNS) / sizeof(COLUMNS[0]); i++) {
                 if (event.x >= COLUMNS[i].start_x && event.x <= COLUMNS[i].end_x) {
@@ -117,12 +126,16 @@ void ui_handle_mouse(UIState *state, size_t visible_count) {
                     break;
                 }
             }
-        }
-        // Клик по строке процесса (начинается с g_table_start_y)
-        else if (event.y >= g_table_start_y && event.y < height - 3) {
+        } else if (event.y >= g_table_start_y && event.y < height - 3) {
             int clicked_row = (event.y - g_table_start_y) + state->scroll_offset;
             if (clicked_row >= 0 && clicked_row < (int)visible_count) {
                 state->selected_idx = clicked_row;
+            }
+        } else if (event.y == height - 2) {
+            if (g_rate_minus_x >= 0 && event.x >= g_rate_minus_x - 1 && event.x <= g_rate_minus_x + 1) {
+                adjust_refresh_rate(state, -200);
+            } else if (g_rate_plus_x >= 0 && event.x >= g_rate_plus_x - 1 && event.x <= g_rate_plus_x + 1) {
+                adjust_refresh_rate(state, 200);
             }
         }
     }
@@ -143,9 +156,57 @@ void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *
     int status_y = height - 2;
     int sep_y = height - 3;
 
-    // Если GPU доступна — занимаем 2 строки сверху (CPU/RAM + GPU), иначе только 1 (CPU/RAM)
-    int top_offset = sys->gpu_available ? 2 : 1;
-    g_header_y = top_offset + 1;
+    int cols_per_row = (width >= 96) ? 4 : ((width >= 48) ? 2 : 1);
+    int core_rows = 0;
+    if (state->cpu_expanded && sys->core_count > 0) {
+        core_rows = (sys->core_count + cols_per_row - 1) / cols_per_row;
+        int max_core_rows = (height - 8) / 2;
+        if (max_core_rows < 1) max_core_rows = 1;
+        if (core_rows > max_core_rows) core_rows = max_core_rows;
+    }
+
+    int cur_y = 0;
+    erase();
+
+    const char *cpu_label = state->cpu_expanded ? "CPU [-]" : "CPU [+]";
+    draw_bar_w(cur_y, 0, 14, cpu_label, sys->cpu_usage_percent, "");
+    if (width > 68) {
+        char mem_info[64];
+        snprintf(mem_info, sizeof(mem_info), "(%.0f/%.0f MB)", sys->mem_used_mb, sys->mem_total_mb);
+        draw_bar_w(cur_y, 36, 14, "RAM", sys->mem_usage_percent, mem_info);
+    }
+    cur_y++;
+
+    if (core_rows > 0) {
+        int col_width = (width - 2) / cols_per_row;
+        for (int r = 0; r < core_rows; r++) {
+            for (int c = 0; c < cols_per_row; c++) {
+                int core_idx = r * cols_per_row + c;
+                if (core_idx >= sys->core_count) break;
+                char clabel[16];
+                snprintf(clabel, sizeof(clabel), "C%-2d", core_idx);
+                draw_bar_w(cur_y, 2 + c * col_width, 8, clabel, sys->core_usage_percent[core_idx], "");
+            }
+            cur_y++;
+        }
+    }
+
+    if (sys->gpu_available) {
+        char gpu_info[128];
+        if (sys->gpu_mem_total_mb > 0.0) {
+            snprintf(gpu_info, sizeof(gpu_info), "(%.0f/%.0f MB) [%s]",
+                     sys->gpu_mem_used_mb, sys->gpu_mem_total_mb, sys->gpu_name);
+        } else {
+            snprintf(gpu_info, sizeof(gpu_info), "[%s]", sys->gpu_name);
+        }
+        draw_bar_w(cur_y, 0, 14, "GPU", sys->gpu_util_percent, gpu_info);
+        cur_y++;
+    }
+
+    mvhline(cur_y, 0, '=', width - 1);
+    cur_y++;
+
+    g_header_y = cur_y;
     g_table_start_y = g_header_y + 2;
     int visible_rows = sep_y - g_table_start_y;
     if (visible_rows < 1) visible_rows = 1;
@@ -171,31 +232,6 @@ void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *
         state->scroll_offset = 0;
     }
 
-    erase();
-
-    // Строка 0: Общий CPU и RAM
-    char mem_info[64];
-    snprintf(mem_info, sizeof(mem_info), "(%.0f/%.0f MB)", sys->mem_used_mb, sys->mem_total_mb);
-    draw_bar(0, 0, "CPU", sys->cpu_usage_percent, "");
-    if (width > 65) {
-        draw_bar(0, 32, "RAM", sys->mem_usage_percent, mem_info);
-    }
-
-    // Строка 1: Видеокарта (рисуем ТОЛЬКО если доступна)
-    if (sys->gpu_available) {
-        char gpu_info[128];
-        if (sys->gpu_mem_total_mb > 0.0) {
-            snprintf(gpu_info, sizeof(gpu_info), "(%.0f/%.0f MB) [%s]",
-                     sys->gpu_mem_used_mb, sys->gpu_mem_total_mb, sys->gpu_name);
-        } else {
-            snprintf(gpu_info, sizeof(gpu_info), "[%s]", sys->gpu_name);
-        }
-        draw_bar(1, 0, "GPU", sys->gpu_util_percent, gpu_info);
-    }
-
-    mvhline(top_offset, 0, '=', width - 1);
-
-    // Кликабельная шапка таблицы
     for (size_t i = 0; i < sizeof(COLUMNS) / sizeof(COLUMNS[0]); i++) {
         int x = COLUMNS[i].start_x;
         if (x >= width - 1) break;
@@ -217,7 +253,6 @@ void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *
 
     mvhline(g_header_y + 1, 0, '-', width - 1);
 
-    // Строки процессов
     for (int row = 0; row < visible_rows && (row + state->scroll_offset) < (int)visible_count; row++) {
         int vis_pos = row + state->scroll_offset;
         size_t real_idx = visible_indices[vis_pos];
@@ -256,18 +291,39 @@ void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *
         attroff(A_REVERSE | COLOR_PAIR(2) | COLOR_PAIR(3));
     }
 
-    // Нижняя панель статуса
     mvhline(sep_y, 0, '-', width - 1);
     pid_t sel_pid = (visible_count > 0) ? list->items[visible_indices[state->selected_idx]].pid : -1;
 
+    char rate_str[48];
+    snprintf(rate_str, sizeof(rate_str), "Обн: %.1fс [-/+]", state->refresh_ms / 1000.0);
+    int rate_len = 16;
+    int rate_x = (width - 1) - rate_len;
+    if (rate_x < 0) rate_x = 0;
+
+    int left_max = (rate_x > 2) ? (rate_x - 2) : (width - 1);
+    char left_buf[256];
     if (state->search_active) {
-        mvprintw(status_y, 0, "Найдено: %zu/%zu [Фильтр: %s] | Сорт: %s | Клик по шапке: сорт | [t]дерево [k]убить [/]поиск [q]выход",
+        snprintf(left_buf, sizeof(left_buf), "Найдено: %zu/%zu [%s] | Сорт: %s | [c]ядра [t]дерево [k]убить [/]поиск [q]выход",
                  visible_count, list->count, state->search_query, sort_status_text(state->sort_col, state->sort_order));
     } else {
-        mvprintw(status_y, 0, "Всего: %zu | PID: %d | Сорт: %s | Клик по шапке: сорт | [t]дерево [k]убить [/]поиск [q]выход",
+        snprintf(left_buf, sizeof(left_buf), "Всего: %zu | PID: %d | Сорт: %s | [c]ядра [t]дерево [k]убить [/]поиск [q]выход",
                  list->count, sel_pid, sort_status_text(state->sort_col, state->sort_order));
     }
+
+    mvaddnstr(status_y, 0, left_buf, left_max);
     clrtoeol();
+
+    if (width > 35) {
+        attron(A_BOLD | COLOR_PAIR(1));
+        mvprintw(status_y, rate_x, "%s", rate_str);
+        attroff(A_BOLD | COLOR_PAIR(1));
+        g_rate_minus_x = rate_x + 11;
+        g_rate_plus_x  = rate_x + 13;
+    } else {
+        g_rate_minus_x = -1;
+        g_rate_plus_x = -1;
+    }
+
     move(height - 1, 0);
     clrtoeol();
     refresh();
