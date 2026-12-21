@@ -30,6 +30,7 @@ static int g_header_y = 2;
 static int g_table_start_y = 4;
 static int g_rate_minus_x = -1;
 static int g_rate_plus_x = -1;
+static int g_cpu_click_end_x = 34;
 
 void ui_init(void) {
     initscr();
@@ -67,6 +68,7 @@ static const char *sort_status_text(SortColumn col, SortOrder order) {
 }
 
 static void draw_bar_w(int y, int x, int bar_width, const char *label, double percent, const char *extra_info) {
+    if (bar_width < 4) bar_width = 4;
     if (percent < 0.0) percent = 0.0;
     if (percent > 100.0) percent = 100.0;
     int filled = (int)((percent / 100.0) * bar_width);
@@ -104,7 +106,8 @@ void ui_handle_mouse(UIState *state, size_t visible_count) {
     }
 
     if (event.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED)) {
-        if (event.y == 0 && event.x >= 0 && event.x <= 34) {
+        // Клик по динамической области шкалы CPU в строке 0 -> открытие/закрытие шторки
+        if (event.y == 0 && event.x >= 0 && event.x <= g_cpu_click_end_x) {
             state->cpu_expanded = !state->cpu_expanded;
             return;
         }
@@ -156,7 +159,12 @@ void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *
     int status_y = height - 2;
     int sep_y = height - 3;
 
-    int cols_per_row = (width >= 96) ? 4 : ((width >= 48) ? 2 : 1);
+    // 1. Сетка ядер под шторкой: <=4 -> 2 в ряд, <=6 -> 3 в ряд, >=7 -> 4 в ряд
+    int cols_per_row = 2;
+    if (sys->core_count > 6) cols_per_row = 4;
+    else if (sys->core_count > 4) cols_per_row = 3;
+    if (width < 48) cols_per_row = 1;
+
     int core_rows = 0;
     if (state->cpu_expanded && sys->core_count > 0) {
         core_rows = (sys->core_count + cols_per_row - 1) / cols_per_row;
@@ -168,39 +176,76 @@ void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *
     int cur_y = 0;
     erase();
 
+    // 2. Верхняя панель: делим ширину на 3 части (если есть GPU) или на 2 части (CPU + RAM)
     const char *cpu_label = state->cpu_expanded ? "CPU [-]" : "CPU [+]";
-    draw_bar_w(cur_y, 0, 14, cpu_label, sys->cpu_usage_percent, "");
-    if (width > 68) {
-        char mem_info[64];
-        snprintf(mem_info, sizeof(mem_info), "(%.0f/%.0f MB)", sys->mem_used_mb, sys->mem_total_mb);
-        draw_bar_w(cur_y, 36, 14, "RAM", sys->mem_usage_percent, mem_info);
-    }
-    cur_y++;
+    char mem_info[64];
+    snprintf(mem_info, sizeof(mem_info), "(%.0f/%.0fM)", sys->mem_used_mb, sys->mem_total_mb);
 
+    if (sys->gpu_available && width >= 90) {
+        // 3 равные колонки: CPU | RAM | GPU
+        int sect_w = (width - 1) / 3;
+        g_cpu_click_end_x = sect_w - 2;
+
+        int cpu_bar_w = sect_w - 18;
+        int ram_bar_w = sect_w - 14 - (int)strlen(mem_info);
+        draw_bar_w(cur_y, 0, cpu_bar_w, cpu_label, sys->cpu_usage_percent, "");
+        draw_bar_w(cur_y, sect_w, ram_bar_w, "RAM", sys->mem_usage_percent, mem_info);
+
+        char gpu_info[64] = {0};
+        if (sys->gpu_mem_total_mb > 0.0) {
+            snprintf(gpu_info, sizeof(gpu_info), "(%.0f/%.0fM)", sys->gpu_mem_used_mb, sys->gpu_mem_total_mb);
+        }
+        int gpu_bar_w = sect_w - 14 - (int)strlen(gpu_info);
+        draw_bar_w(cur_y, sect_w * 2, gpu_bar_w, "GPU", sys->gpu_util_percent, gpu_info);
+        cur_y++;
+    } else if (width >= 60) {
+        // 2 равные колонки: CPU | RAM (и отдельная строка для GPU, если окно узкое, но GPU есть)
+        int sect_w = (width - 1) / 2;
+        g_cpu_click_end_x = sect_w - 2;
+
+        int cpu_bar_w = sect_w - 18;
+        int ram_bar_w = sect_w - 14 - (int)strlen(mem_info);
+        draw_bar_w(cur_y, 0, cpu_bar_w, cpu_label, sys->cpu_usage_percent, "");
+        draw_bar_w(cur_y, sect_w, ram_bar_w, "RAM", sys->mem_usage_percent, mem_info);
+        cur_y++;
+
+        if (sys->gpu_available) {
+            char gpu_info[96];
+            if (sys->gpu_mem_total_mb > 0.0) {
+                snprintf(gpu_info, sizeof(gpu_info), "(%.0f/%.0f MB) [%s]",
+                         sys->gpu_mem_used_mb, sys->gpu_mem_total_mb, sys->gpu_name);
+            } else {
+                snprintf(gpu_info, sizeof(gpu_info), "[%s]", sys->gpu_name);
+            }
+            int gpu_bar_w = (width - 1) - 14 - (int)strlen(gpu_info);
+            draw_bar_w(cur_y, 0, gpu_bar_w, "GPU", sys->gpu_util_percent, gpu_info);
+            cur_y++;
+        }
+    } else {
+        // Совсем узкое окно: только CPU на всю ширину
+        g_cpu_click_end_x = width - 2;
+        draw_bar_w(cur_y, 0, width - 19, cpu_label, sys->cpu_usage_percent, "");
+        cur_y++;
+    }
+
+    // 3. Раскрытая шторка ядер с адаптивной шириной шкалы каждого ядра
     if (core_rows > 0) {
-        int col_width = (width - 2) / cols_per_row;
+        int indent = 2;
+        int avail_w = width - 1 - indent;
+        int col_w = avail_w / cols_per_row;
+        // На каждое ядро уходит "C00 [" (5) + "] 100.0% " (9) + отступ (2) = 16 символов
+        int core_bar_w = col_w - 16;
+
         for (int r = 0; r < core_rows; r++) {
             for (int c = 0; c < cols_per_row; c++) {
                 int core_idx = r * cols_per_row + c;
                 if (core_idx >= sys->core_count) break;
                 char clabel[16];
                 snprintf(clabel, sizeof(clabel), "C%-2d", core_idx);
-                draw_bar_w(cur_y, 2 + c * col_width, 8, clabel, sys->core_usage_percent[core_idx], "");
+                draw_bar_w(cur_y, indent + c * col_w, core_bar_w, clabel, sys->core_usage_percent[core_idx], "");
             }
             cur_y++;
         }
-    }
-
-    if (sys->gpu_available) {
-        char gpu_info[128];
-        if (sys->gpu_mem_total_mb > 0.0) {
-            snprintf(gpu_info, sizeof(gpu_info), "(%.0f/%.0f MB) [%s]",
-                     sys->gpu_mem_used_mb, sys->gpu_mem_total_mb, sys->gpu_name);
-        } else {
-            snprintf(gpu_info, sizeof(gpu_info), "[%s]", sys->gpu_name);
-        }
-        draw_bar_w(cur_y, 0, 14, "GPU", sys->gpu_util_percent, gpu_info);
-        cur_y++;
     }
 
     mvhline(cur_y, 0, '=', width - 1);
