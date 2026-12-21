@@ -83,6 +83,9 @@ int main(void) {
             case KEY_DOWN:
                 if (state.selected_idx + 1 < (int)visible_count) state.selected_idx++;
                 break;
+			case KEY_RESIZE:
+                clearok(stdscr, TRUE);
+                break;
             case 't':
             case 'T':
                 state.sort_mode = (state.sort_mode == SORT_BY_TREE) ? SORT_BY_PID : SORT_BY_TREE;

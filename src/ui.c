@@ -37,7 +37,7 @@ static const char *sort_mode_name(SortMode mode) {
 void ui_render(const ProcessList *list, const size_t *visible_indices, size_t visible_count, UIState *state) {
     int height, width;
     getmaxyx(stdscr, height, width);
-    if (height < 5) return;
+    if (height < 5 || width < 20) return;
 
     if (visible_count == 0) {
         state->selected_idx = 0;
@@ -54,15 +54,26 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
     if (state->selected_idx >= state->scroll_offset + visible_rows) {
         state->scroll_offset = state->selected_idx - visible_rows + 1;
     }
+    if (state->scroll_offset > (int)visible_count - visible_rows) {
+        state->scroll_offset = (int)visible_count - visible_rows;
+    }
+    if (state->scroll_offset < 0) {
+        state->scroll_offset = 0;
+    }
 
     erase();
 
-    attron(A_BOLD | COLOR_PAIR(1));
-    mvprintw(0, 0, "%-7s %-7s %-4s %-9s %-6s %-10s %-10s %-12s %-12s %s",
+    // Шапка таблицы (обрезаем по ширине окна, чтобы не было переноса строк)
+    char header[512];
+    snprintf(header, sizeof(header), "%-7s %-7s %-4s %-9s %-6s %-10s %-10s %-12s %-12s %s",
              "PID", "PPID", "ST", "RSS(KB)", "FDs", "RD(KB/s)", "WR(KB/s)", "rchar", "wchar", "COMMAND");
+    attron(A_BOLD | COLOR_PAIR(1));
+    mvaddnstr(0, 0, header, width - 1);
     attroff(A_BOLD | COLOR_PAIR(1));
+
     mvhline(1, 0, '-', width);
 
+    // Строки процессов
     for (int row = 0; row < visible_rows && (row + state->scroll_offset) < (int)visible_count; row++) {
         int vis_pos = row + state->scroll_offset;
         size_t real_idx = visible_indices[vis_pos];
@@ -84,24 +95,38 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
             snprintf(cmd_display, sizeof(cmd_display), "%s", p->comm);
         }
 
-        mvprintw(y, 0, "%-7d %-7d %-4c %-9ld %-6d %-10.1f %-10.1f %-12llu %-12llu %.*s",
+        char line_buf[512];
+        snprintf(line_buf, sizeof(line_buf), "%-7d %-7d %-4c %-9ld %-6d %-10.1f %-10.1f %-12llu %-12llu %s",
                  p->pid, p->ppid, p->state, p->rss_kb, p->fd_count,
-                 p->read_rate_kbs, p->write_rate_kbs, p->rchar, p->wchar,
-                 width > 92 ? width - 92 : 10, cmd_display);
+                 p->read_rate_kbs, p->write_rate_kbs, p->rchar, p->wchar, cmd_display);
+
+        mvaddnstr(y, 0, line_buf, width - 1);
+        if (is_sel) {
+            // Заливаем выделение до правого края экрана
+            int cur_x = getcurx(stdscr);
+            if (cur_x < width) {
+                mvhline(y, cur_x, ' ', width - cur_x);
+            }
+        }
 
         attroff(A_REVERSE | COLOR_PAIR(2) | COLOR_PAIR(3));
     }
 
+    // Нижняя панель статуса (строго в 1 строку без автопереноса!)
     mvhline(height - 2, 0, '-', width);
     pid_t sel_pid = (visible_count > 0) ? list->items[visible_indices[state->selected_idx]].pid : -1;
 
+    char status_buf[512];
     if (state->search_active) {
-        mvprintw(height - 1, 0, "Найдено: %zu/%zu [Фильтр: %s] | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
+        snprintf(status_buf, sizeof(status_buf), "Найдено: %zu/%zu [Фильтр: %s] | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
                  visible_count, list->count, state->search_query, sort_mode_name(state->sort_mode));
     } else {
-        mvprintw(height - 1, 0, "Всего: %zu | PID: %d | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
+        snprintf(status_buf, sizeof(status_buf), "Всего: %zu | PID: %d | Сорт: %s | [s]орт [t]дерево [k]убить [/]поиск [q]выход",
                  list->count, sel_pid, sort_mode_name(state->sort_mode));
     }
+
+    // Используем mvaddnstr вместо mvprintw, чтобы длинный текст обрезался, а не скроллил экран вниз
+    mvaddnstr(height - 1, 0, status_buf, width - 1);
     clrtoeol();
     refresh();
 }
@@ -109,17 +134,21 @@ void ui_render(const ProcessList *list, const size_t *visible_indices, size_t vi
 void ui_prompt_search(UIState *state) {
     int height, width;
     getmaxyx(stdscr, height, width);
-    (void)width;
 
     timeout(-1);
     echo();
     curs_set(1);
 
-    mvprintw(height - 1, 0, "Поиск по COMMAND (Enter для сброса): ");
+    const char *prompt = "Поиск (Enter - сброс): ";
+    mvaddnstr(height - 1, 0, prompt, width - 1);
     clrtoeol();
 
     char buf[64] = {0};
-    getnstr(buf, sizeof(buf) - 1);
+    int max_input = width - (int)strlen(prompt) - 2;
+    if (max_input > 63) max_input = 63;
+    if (max_input > 0) {
+        getnstr(buf, max_input);
+    }
 
     noecho();
     curs_set(0);
@@ -138,11 +167,13 @@ void ui_prompt_search(UIState *state) {
 bool ui_prompt_kill(pid_t pid, const char *comm) {
     int height, width;
     getmaxyx(stdscr, height, width);
-    (void)width;
 
     timeout(-1);
     curs_set(1);
-    mvprintw(height - 1, 0, "Уничтожить дерево процесса %d (%s)? [y/N]: ", pid, comm);
+
+    char prompt[256];
+    snprintf(prompt, sizeof(prompt), "Уничтожить дерево процесса %d (%s)? [y/N]: ", pid, comm);
+    mvaddnstr(height - 1, 0, prompt, width - 1);
     clrtoeol();
     refresh();
 
@@ -154,9 +185,8 @@ bool ui_prompt_kill(pid_t pid, const char *comm) {
 void ui_show_message(const char *msg, int delay_ms) {
     int height, width;
     getmaxyx(stdscr, height, width);
-    (void)width;
 
-    mvprintw(height - 1, 0, "%s", msg);
+    mvaddnstr(height - 1, 0, msg, width - 1);
     clrtoeol();
     refresh();
     napms(delay_ms);
