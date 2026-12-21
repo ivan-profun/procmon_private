@@ -97,82 +97,85 @@ int main(void) {
         timeout(wait_ms);
 
         int ch = getch();
-        switch (ch) {
-            case 'q':
-            case 'Q':
-            case 27:
-                if (state.search_active) {
-                    state.search_active = false;
-                    state.search_query[0] = '\0';
-                } else {
-                    running = false;
-                }
-                break;
-			case 'c':
-            case 'C':
-                state.cpu_expanded = !state.cpu_expanded;
-                break;
-            case KEY_MOUSE:
-                ui_handle_mouse(&state, visible_count);
-                break;
-            case KEY_RESIZE:
-                clearok(stdscr, TRUE);
-                break;
-            case KEY_UP:
-                if (state.selected_idx > 0) state.selected_idx--;
-                break;
-            case KEY_DOWN:
-                if (state.selected_idx + 1 < (int)visible_count) state.selected_idx++;
-                break;
-            case '+':
-            case '=':
-                if (state.refresh_ms < 10000) state.refresh_ms += 200;
-                break;
-            case '-':
-            case '_':
-                if (state.refresh_ms > 200) state.refresh_ms -= 200;
-                break;
-            case 't':
-            case 'T':
-                if (state.sort_col == COL_NONE || state.sort_order == SORT_DIR_NONE) {
-                    state.sort_col = COL_PID;
-                    state.sort_order = SORT_DIR_ASC;
-                } else {
-                    state.sort_col = COL_NONE;
-                    state.sort_order = SORT_DIR_NONE;
-                }
-                state.selected_idx = 0;
-                state.scroll_offset = 0;
-                break;
-            case 's':
-            case 'S':
-                state.sort_col = (state.sort_col + 1) % (COL_COMMAND + 1);
-                state.sort_order = (state.sort_col == COL_NONE) ? SORT_DIR_NONE : SORT_DIR_DESC;
-                break;
-            case '/':
-                ui_prompt_search(&state);
-                break;
-            case 'k':
-            case 'K':
-                if (visible_count > 0) {
-                    const ProcessInfo *target = &view_list.items[visible_indices[state.selected_idx]];
-                    if (ui_prompt_kill(target->pid, target->comm)) {
-                        KillStatus st = controller_kill_tree(&view_list, target->pid);
-                        if (st == KILL_OK) {
-                            ui_show_message("Сигналы SIGTERM/SIGKILL отправлены дереву процессов.", 1000);
-                            force_sample = true;
-                        } else if (st == KILL_ERR_SELF) {
-                            ui_show_message("Ошибка: запрещено завершать сам монитор.", 1200);
-                        } else if (st == KILL_ERR_PROTECTED) {
-                            ui_show_message("Ошибка: процесс защищен системой.", 1200);
-                        } else if (st == KILL_ERR_PERM) {
-                            ui_show_message("Ошибка: недостаточно прав (требуется sudo или CAP_KILL).", 1500);
+        if (ch == KEY_MOUSE) {
+            ui_handle_mouse(&state, visible_count);
+        } else if (ch == KEY_RESIZE) {
+            clearok(stdscr, TRUE);
+        } else if (ch == KEY_UP) {
+            if (state.selected_idx > 0) state.selected_idx--;
+        } else if (ch == KEY_DOWN) {
+            if (state.selected_idx + 1 < (int)visible_count) state.selected_idx++;
+        } else if (state.search_editing) {
+            if (ch != ERR) {
+                ui_handle_search_key(&state, ch);
+            }
+        } else {
+            switch (ch) {
+                case 'q':
+                case 'Q':
+                case 27:
+                    if (state.search_active) {
+                        state.search_active = false;
+                        state.search_query[0] = '\0';
+                    } else {
+                        running = false;
+                    }
+                    break;
+                case '+':
+                case '=':
+                    if (state.refresh_ms < 10000) state.refresh_ms += 200;
+                    break;
+                case '-':
+                case '_':
+                    if (state.refresh_ms > 200) state.refresh_ms -= 200;
+                    break;
+                case 'c':
+                case 'C':
+                    state.cpu_expanded = !state.cpu_expanded;
+                    break;
+                case 't':
+                case 'T':
+                    if (state.sort_col == COL_NONE || state.sort_order == SORT_DIR_NONE) {
+                        state.sort_col = COL_PID;
+                        state.sort_order = SORT_DIR_ASC;
+                    } else {
+                        state.sort_col = COL_NONE;
+                        state.sort_order = SORT_DIR_NONE;
+                    }
+                    state.selected_idx = 0;
+                    state.scroll_offset = 0;
+                    break;
+                case 's':
+                case 'S':
+                    state.sort_col = (state.sort_col + 1) % (COL_COMMAND + 1);
+                    state.sort_order = (state.sort_col == COL_NONE) ? SORT_DIR_NONE : SORT_DIR_DESC;
+                    break;
+                case '/':
+                    state.search_editing = true;
+                    state.search_active = true;
+                    break;
+                case 'k':
+                case 'K':
+                    if (visible_count > 0) {
+                        const ProcessInfo *target = &view_list.items[visible_indices[state.selected_idx]];
+                        if (ui_prompt_kill(target->pid, target->comm)) {
+                            KillStatus st = controller_kill_tree(&view_list, target->pid);
+                            if (st == KILL_OK) {
+                                ui_show_message("Сигналы SIGTERM/SIGKILL отправлены дереву процессов.", 1000);
+                                force_sample = true;
+                            } else if (st == KILL_ERR_SELF) {
+                                ui_show_message("Ошибка: запрещено завершать сам монитор.", 1200);
+                            } else if (st == KILL_ERR_PROTECTED) {
+                                ui_show_message("Ошибка: процесс защищен системой.", 1200);
+                            } else if (st == KILL_ERR_PERM) {
+                                ui_show_message("Ошибка: недостаточно прав (требуется sudo или CAP_KILL).", 1500);
+                            }
                         }
                     }
-                }
-                break;
-            default:
-                break;
+                    break;
+                default:
+                    break;
+            }
         }
 
         free(visible_indices);

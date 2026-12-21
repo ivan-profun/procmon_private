@@ -339,34 +339,46 @@ void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *
     mvhline(sep_y, 0, '-', width - 1);
     pid_t sel_pid = (visible_count > 0) ? list->items[visible_indices[state->selected_idx]].pid : -1;
 
-    char rate_str[48];
-    snprintf(rate_str, sizeof(rate_str), "Обн: %.1fс [-/+]", state->refresh_ms / 1000.0);
-    int rate_len = 16;
-    int rate_x = (width - 1) - rate_len;
-    if (rate_x < 0) rate_x = 0;
-
-    int left_max = (rate_x > 2) ? (rate_x - 2) : (width - 1);
-    char left_buf[256];
-    if (state->search_active) {
-        snprintf(left_buf, sizeof(left_buf), "Найдено: %zu/%zu [%s] | Сорт: %s | [c]ядра [t]дерево [k]убить [/]поиск [q]выход",
-                 visible_count, list->count, state->search_query, sort_status_text(state->sort_col, state->sort_order));
-    } else {
-        snprintf(left_buf, sizeof(left_buf), "Всего: %zu | PID: %d | Сорт: %s | [c]ядра [t]дерево [k]убить [/]поиск [q]выход",
-                 list->count, sel_pid, sort_status_text(state->sort_col, state->sort_order));
-    }
-
-    mvaddnstr(status_y, 0, left_buf, left_max);
-    clrtoeol();
-
-    if (width > 35) {
+    if (state->search_editing) {
+        char edit_buf[256];
+        snprintf(edit_buf, sizeof(edit_buf), "Поиск: %s_  (Найдено: %zu/%zu | Enter — зафиксировать, Esc — сброс)",
+                 state->search_query, visible_count, list->count);
         attron(A_BOLD | COLOR_PAIR(1));
-        mvprintw(status_y, rate_x, "%s", rate_str);
+        mvaddnstr(status_y, 0, edit_buf, width - 1);
         attroff(A_BOLD | COLOR_PAIR(1));
-        g_rate_minus_x = rate_x + 11;
-        g_rate_plus_x  = rate_x + 13;
-    } else {
+        clrtoeol();
         g_rate_minus_x = -1;
         g_rate_plus_x = -1;
+    } else {
+        char rate_str[48];
+        snprintf(rate_str, sizeof(rate_str), "Обн: %.1fс [-/+]", state->refresh_ms / 1000.0);
+        int rate_len = 16;
+        int rate_x = (width - 1) - rate_len;
+        if (rate_x < 0) rate_x = 0;
+
+        int left_max = (rate_x > 2) ? (rate_x - 2) : (width - 1);
+        char left_buf[256];
+        if (state->search_active) {
+            snprintf(left_buf, sizeof(left_buf), "Найдено: %zu/%zu [%s] | Сорт: %s | [c]ядра [t]дерево [k]убить [/]поиск [q]выход",
+                     visible_count, list->count, state->search_query, sort_status_text(state->sort_col, state->sort_order));
+        } else {
+            snprintf(left_buf, sizeof(left_buf), "Всего: %zu | PID: %d | Сорт: %s | [c]ядра [t]дерево [k]убить [/]поиск [q]выход",
+                     list->count, sel_pid, sort_status_text(state->sort_col, state->sort_order));
+        }
+
+        mvaddnstr(status_y, 0, left_buf, left_max);
+        clrtoeol();
+
+        if (width > 35) {
+            attron(A_BOLD | COLOR_PAIR(1));
+            mvprintw(status_y, rate_x, "%s", rate_str);
+            attroff(A_BOLD | COLOR_PAIR(1));
+            g_rate_minus_x = rate_x + 11;
+            g_rate_plus_x  = rate_x + 13;
+        } else {
+            g_rate_minus_x = -1;
+            g_rate_plus_x = -1;
+        }
     }
 
     move(height - 1, 0);
@@ -374,38 +386,46 @@ void ui_render(const ProcessList *list, const SystemMetrics *sys, const size_t *
     refresh();
 }
 
-void ui_prompt_search(UIState *state) {
-    int height, width;
-    getmaxyx(stdscr, height, width);
-    int status_y = height - 2;
-
-    timeout(-1);
-    echo();
-    curs_set(1);
-
-    const char *prompt = "Поиск (Enter - сброс): ";
-    mvaddnstr(status_y, 0, prompt, width - 1);
-    clrtoeol();
-
-    char buf[64] = {0};
-    int max_input = width - (int)strlen(prompt) - 2;
-    if (max_input > 63) max_input = 63;
-    if (max_input > 0) {
-        getnstr(buf, max_input);
+void ui_handle_search_key(UIState *state, int ch) {
+    if (ch == '\n' || ch == '\r' || ch == KEY_ENTER) {
+        state->search_editing = false;
+        state->search_active = (state->search_query[0] != '\0');
+        return;
     }
-
-    noecho();
-    curs_set(0);
-
-    if (buf[0] != '\0') {
-        snprintf(state->search_query, sizeof(state->search_query), "%s", buf);
-        state->search_active = true;
-    } else {
-        state->search_query[0] = '\0';
+    if (ch == 27) { // ESC — отмена и сброс фильтра
+        state->search_editing = false;
         state->search_active = false;
+        state->search_query[0] = '\0';
+        state->selected_idx = 0;
+        state->scroll_offset = 0;
+        return;
     }
-    state->selected_idx = 0;
-    state->scroll_offset = 0;
+    if (ch == KEY_BACKSPACE || ch == 127 || ch == 8) {
+        size_t len = strlen(state->search_query);
+        if (len > 0) {
+            // Корректно удаляем целый UTF-8 символ (1 или 2 байта)
+            while (len > 0 && (state->search_query[len - 1] & 0xC0) == 0x80) {
+                state->search_query[--len] = '\0';
+            }
+            if (len > 0) {
+                state->search_query[--len] = '\0';
+            }
+            state->selected_idx = 0;
+            state->scroll_offset = 0;
+        }
+        return;
+    }
+    // Печатные символы (в ncurses коды специальных клавиш > 255, поэтому ch <= 255 безопасно)
+    if (ch >= 32 && ch <= 255) {
+        size_t len = strlen(state->search_query);
+        if (len + 1 < sizeof(state->search_query)) {
+            state->search_query[len] = (char)ch;
+            state->search_query[len + 1] = '\0';
+            state->search_active = true;
+            state->selected_idx = 0;
+            state->scroll_offset = 0;
+        }
+    }
 }
 
 bool ui_prompt_kill(pid_t pid, const char *comm) {
